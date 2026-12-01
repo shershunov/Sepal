@@ -1488,6 +1488,13 @@ export component FormView inherits Rectangle {
             }
         }
     }
+    // The generator dialog takes the focus. After it closes, the password field gets it.
+    property <bool> generator-open: Session.generator-open;
+    changed generator-open => {
+        if !self.generator-open {
+            password.focus-input();
+        }
+    }
     if Session.generator-open: GeneratorDialog {
         used(value) => {
             password.text = value;

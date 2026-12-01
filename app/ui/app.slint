@@ -52,6 +52,22 @@ export component AppWindow inherits Window {
         }
     }
 
+    // A dialog, the palette and the item form take the focus. When they close, the focused element
+    // goes away, and Slint gives no key events to the window until a new element gets the focus.
+    property <bool> dialog-open: Session.palette-open || Session.editing || Session.keepass-open || Session.confirm-delete || Session.confirm-export || Session.confirm-restore >= 0 || Session.generator-open;
+    property <bool> settings-open: Session.settings-open;
+    changed dialog-open => {
+        root.restore-keys();
+    }
+    changed settings-open => {
+        root.restore-keys();
+    }
+    function restore-keys() {
+        if Session.screen == Screen.vault && !root.dialog-open {
+            keys.focus();
+        }
+    }
+
     // Returns true if the key text is the Latin letter in lowercase or in uppercase. On a layout
     // without Latin letters, the Rust code sends the Latin letter of a key with Ctrl.
     function letter(text: string, latin: string) -> bool {
