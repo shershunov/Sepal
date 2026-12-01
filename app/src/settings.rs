@@ -46,6 +46,8 @@ pub(crate) struct Settings {
     /// uses a minimum of 5 seconds.
     pub(crate) clipboard_seconds: u32,
     pub(crate) key_hints: bool,
+    /// The list of all items shows the favorites and the tags as groups.
+    pub(crate) group_by_tag: bool,
     pub(crate) generator: Generator,
 }
 
@@ -57,6 +59,7 @@ impl Default for Settings {
             lock_minutes: 5,
             clipboard_seconds: 20,
             key_hints: true,
+            group_by_tag: true,
             generator: Generator::default(),
         }
     }
@@ -124,6 +127,7 @@ mod tests {
         assert_eq!(settings.lock_minutes, 9);
         assert_eq!(settings.clipboard_seconds, 20);
         assert!(settings.key_hints);
+        assert!(settings.group_by_tag);
         assert_eq!(settings.generator, Generator::default());
     }
 }

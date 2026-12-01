@@ -53,6 +53,7 @@ pub(crate) mod text {
     pub(crate) const ALL: &str = "All items";
     pub(crate) const FAVORITES: &str = "Favorites";
     pub(crate) const OTP: &str = "One-time codes";
+    pub(crate) const NO_TAG: &str = "No tag";
 }
 
 fn contains_folded(field: &str, query: &str) -> bool {
@@ -73,14 +74,53 @@ fn found(item: &Item, query: &str) -> bool {
         || item.tags.iter().any(|tag| contains_folded(tag, &query))
 }
 
-/// Returns the IDs of the items in the list, ordered by title.
-pub(crate) fn visible(items: &[Item], filter: &Filter, query: &str) -> Vec<ItemId> {
+fn shown<'a>(items: &'a [Item], filter: &Filter, query: &str) -> Vec<&'a Item> {
     let mut shown: Vec<&Item> = items
         .iter()
         .filter(|item| filter.includes(item) && found(item, query))
         .collect();
     shown.sort_by_cached_key(|item| (item.title.to_lowercase(), item.id));
-    shown.into_iter().map(|item| item.id).collect()
+    shown
+}
+
+/// Returns the IDs of the items in the list, ordered by title.
+pub(crate) fn visible(items: &[Item], filter: &Filter, query: &str) -> Vec<ItemId> {
+    shown(items, filter, query)
+        .into_iter()
+        .map(|item| item.id)
+        .collect()
+}
+
+pub(crate) struct Group {
+    pub(crate) label: String,
+    pub(crate) ids: Vec<ItemId>,
+}
+
+/// Splits the list into groups: the favorites, then the tags by name, then the items without a
+/// tag. Each item is in one group. An item with two or more tags is in the group of its first tag.
+pub(crate) fn groups(items: &[Item], filter: &Filter, query: &str) -> Vec<Group> {
+    let mut groups: Vec<(u8, String, Vec<ItemId>)> = Vec::new();
+    for item in shown(items, filter, query) {
+        let (rank, label) = if item.favorite {
+            (0, text::FAVORITES)
+        } else if let Some(tag) = item.tags.first() {
+            (1, tag.as_str())
+        } else {
+            (2, text::NO_TAG)
+        };
+        let known = groups
+            .iter_mut()
+            .find(|(known_rank, known_label, _)| *known_rank == rank && known_label == label);
+        match known {
+            Some((_, _, ids)) => ids.push(item.id),
+            None => groups.push((rank, label.to_owned(), vec![item.id])),
+        }
+    }
+    groups.sort_by_cached_key(|(rank, label, _)| (*rank, label.to_lowercase()));
+    groups
+        .into_iter()
+        .map(|(_, label, ids)| Group { label, ids })
+        .collect()
 }
 
 pub(crate) fn sections(items: &[Item]) -> Vec<(Filter, usize)> {
@@ -205,6 +245,39 @@ mod tests {
         assert_eq!(
             titles(visible(&items, &Filter::Tag("work".into()), "")),
             ["chat", "mail"]
+        );
+    }
+
+    #[test]
+    fn groups_put_the_favorites_first_and_the_untagged_items_last() {
+        let items = [
+            item("mail", &["work", "home"], false),
+            item("notes", &[], false),
+            item("Bank", &["work"], true),
+            item("chat", &["Fun"], false),
+            item("code", &["work"], false),
+        ];
+        let title = |id: &ItemId| {
+            items
+                .iter()
+                .find(|item| item.id == *id)
+                .map_or_else(String::new, |item| item.title.clone())
+        };
+        let groups: Vec<(String, Vec<String>)> = groups(&items, &Filter::All, "")
+            .iter()
+            .map(|group| (group.label.clone(), group.ids.iter().map(title).collect()))
+            .collect();
+        assert_eq!(
+            groups,
+            [
+                ("Favorites".to_owned(), vec!["Bank".to_owned()]),
+                ("Fun".to_owned(), vec!["chat".to_owned()]),
+                (
+                    "work".to_owned(),
+                    vec!["code".to_owned(), "mail".to_owned()]
+                ),
+                ("No tag".to_owned(), vec!["notes".to_owned()]),
+            ]
         );
     }
 
