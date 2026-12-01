@@ -10,7 +10,7 @@ cargo about generate --offline about.hbs -o "$out"
 {
   printf '\n================================================================================\n'
   printf 'SIL Open Font License 1.1\nUsed by: the font Onest\n'
-  printf 'OnestTnum-Variable.ttf is a changed copy of Onest with the family name "Onest Tnum".\n\n'
+  printf 'OnestTnum-Variable.ttf is a changed copy of Onest with the family name "Onest Tnum" and only the Basic Latin characters.\n\n'
   cat app/ui/fonts/OFL-Onest.txt
   printf '\n================================================================================\n'
   printf 'SIL Open Font License 1.1\nUsed by: the font Geist Mono\n\n'
