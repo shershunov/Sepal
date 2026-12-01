@@ -23,6 +23,10 @@ export global VaultText {
     out property <string> otp-invalid: "Can't make a code. Edit the setup key.";
     out property <string> setup-key: "Setup key for one-time codes";
     out property <string> copy: "Copy";
+    out property <string> copy-username: "Copy user name";
+    out property <string> copy-password: "Copy password";
+    out property <string> group-tags: "Group: Tags";
+    out property <string> group-none: "Group: None";
     out property <string> show: "Show";
     out property <string> hide: "Hide";
     out property <string> edit: "Edit";
@@ -248,8 +252,7 @@ component ItemRowView inherits Rectangle {
     // The columns show when the row has room for them. All rows have one width, so the columns
     // line up.
     property <bool> wide: root.width > 640px;
-    property <bool> wider: root.width > 880px;
-    height: 56px;
+    height: 40px;
     border-radius: Theme.radius-control;
     background: root.current ? Theme.p.accent-ghost : area.has-hover ? Theme.p.bg-hover : transparent;
     animate background { duration: Theme.fast; easing: Motion.ease-out; }
@@ -259,173 +262,224 @@ component ItemRowView inherits Rectangle {
     accessible-action-default => {
         root.clicked();
     }
+    // The content is inside the touch area, so the row keeps its hover state while the pointer
+    // is on a button of the row.
     area := TouchArea {
         mouse-cursor: pointer;
         clicked => {
             root.clicked();
         }
-    }
-    HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 12px;
-        spacing: 12px;
-        VerticalLayout {
-            alignment: center;
-            Rectangle {
-                width: 34px;
-                height: 34px;
-                border-radius: 11px;
-                background: root.current ? Theme.p.accent-muted : Theme.p.bg-surface-alt;
-                Text {
-                    text: root.entry.letter;
-                    font-family: Theme.ui-font;
-                    font-size: Theme.text-sm;
-                    font-weight: 600;
-                    color: root.current ? Theme.p.accent : Theme.p.text-secondary;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-            }
-        }
-        VerticalLayout {
-            alignment: center;
-            horizontal-stretch: 1;
-            min-width: 0px;
-            Line {
-                text: root.entry.title;
-                font-size: Theme.text-sm;
-                font-weight: 600;
-                color: Theme.p.text-primary;
-            }
-            if !root.wide && root.entry.subtitle != "": Line {
-                line: 18px;
-                text: root.entry.subtitle;
-                font-size: Theme.text-xs;
-                color: Theme.p.text-muted;
-            }
-        }
-        if root.wide: Line {
-            width: root.width * 0.24;
-            text: root.entry.username;
-            font-size: Theme.text-sm;
-            color: Theme.p.text-secondary;
-        }
-        if root.wide: Line {
-            width: root.width * 0.2;
-            text: root.entry.host;
-            font-size: Theme.text-sm;
-            color: Theme.p.text-muted;
-        }
-        if root.wider: Line {
-            width: root.width * 0.14;
-            text: root.entry.tags;
-            font-size: Theme.text-xs;
-            color: Theme.p.text-muted;
-        }
-        if Session.codes-view && root.entry.has-otp: HorizontalLayout {
-            spacing: 2px;
+        HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 12px;
+            spacing: 10px;
             VerticalLayout {
                 alignment: center;
                 Rectangle {
-                    width: 112px;
-                    height: 32px;
-                    border-radius: Theme.radius-control;
-                    background: code-area.has-hover ? Theme.p.bg-elevated : Theme.p.bg-surface-alt;
-                    accessible-role: button;
-                    accessible-label: root.entry.code-shown ? VaultText.hide-code : VaultText.show-code;
-                    accessible-value: root.entry.code-shown ? root.entry.code : "";
-                    accessible-action-default => {
-                        Session.toggle-code(root.entry.id);
+                    width: 26px;
+                    height: 26px;
+                    border-radius: Theme.radius-small;
+                    background: root.current ? Theme.p.accent-muted : Theme.p.bg-surface-alt;
+                    Text {
+                        text: root.entry.letter;
+                        font-family: Theme.ui-font;
+                        font-size: Theme.text-xs;
+                        font-weight: 600;
+                        color: root.current ? Theme.p.accent : Theme.p.text-secondary;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
                     }
-                    code-area := TouchArea {
-                        mouse-cursor: pointer;
+                }
+            }
+            HorizontalLayout {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                spacing: 10px;
+                Line {
+                    horizontal-stretch: 0;
+                    text: root.entry.title;
+                    font-size: Theme.text-sm;
+                    font-weight: 600;
+                    color: Theme.p.text-primary;
+                }
+                Line {
+                    horizontal-stretch: 1;
+                    text: root.wide ? root.entry.host : root.entry.subtitle;
+                    font-size: Theme.text-xs;
+                    color: Theme.p.text-muted;
+                }
+            }
+            if area.has-hover && root.wide && !Session.codes-view: HorizontalLayout {
+                spacing: 2px;
+                horizontal-stretch: 0;
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        kind: "icon";
+                        width: 28px;
+                        height-of: 28px;
+                        radius: 9px;
+                        icon: Icons.user;
+                        tooltip: VaultText.copy-username;
+                        enabled: root.entry.username != "";
                         clicked => {
+                            Session.copy-item(root.entry.id, "username");
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        kind: "icon";
+                        width: 28px;
+                        height-of: 28px;
+                        radius: 9px;
+                        icon: Icons.key-round;
+                        tooltip: VaultText.copy-password;
+                        clicked => {
+                            Session.copy-item(root.entry.id, "password");
+                        }
+                    }
+                }
+            }
+            if root.wide && root.entry.tags.length > 0: VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                Tag {
+                    text: root.entry.tags[0];
+                }
+            }
+            if root.wide && root.entry.tags.length > 1: VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                Tag {
+                    text: root.entry.tags[1];
+                }
+            }
+            if root.wide && root.entry.tags.length > 2: Line {
+                text: "+\{root.entry.tags.length - 2}";
+                font-size: Theme.text-xs;
+                color: Theme.p.text-muted;
+            }
+            if root.wide: Line {
+                width: root.width * 0.24;
+                text: root.entry.username;
+                font-size: Theme.text-xs;
+                color: Theme.p.text-secondary;
+                horizontal-alignment: right;
+            }
+            if Session.codes-view && root.entry.has-otp: HorizontalLayout {
+                spacing: 2px;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 112px;
+                        height: 32px;
+                        border-radius: Theme.radius-control;
+                        background: code-area.has-hover ? Theme.p.bg-elevated : Theme.p.bg-surface-alt;
+                        accessible-role: button;
+                        accessible-label: root.entry.code-shown ? VaultText.hide-code : VaultText.show-code;
+                        accessible-value: root.entry.code-shown ? root.entry.code : "";
+                        accessible-action-default => {
                             Session.toggle-code(root.entry.id);
                         }
-                    }
-                    TipAnchor {
-                        text: root.entry.code-shown ? VaultText.hide-code : VaultText.show-code;
-                        hovered: code-area.has-hover;
-                    }
-                    HorizontalLayout {
-                        padding-left: 10px;
-                        padding-right: 10px;
-                        spacing: 6px;
-                        alignment: center;
-                        Text {
-                            text: root.entry.code-shown ? root.entry.code : "••• •••";
-                            font-family: Theme.mono-font;
-                            font-size: Theme.text-sm;
-                            color: root.entry.code-shown ? Theme.p.text-primary : Theme.p.text-muted;
-                            vertical-alignment: center;
+                        code-area := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                Session.toggle-code(root.entry.id);
+                            }
                         }
-                        if root.entry.code-shown: Text {
-                            text: "\{root.entry.code-remaining}\{VaultText.seconds-suffix}";
-                            font-family: Theme.ui-font;
-                            font-size: Theme.text-xs;
-                            color: root.entry.code-remaining <= 5 ? Theme.p.warning : Theme.p.text-muted;
-                            vertical-alignment: center;
+                        TipAnchor {
+                            text: root.entry.code-shown ? VaultText.hide-code : VaultText.show-code;
+                            hovered: code-area.has-hover;
+                        }
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 6px;
+                            alignment: center;
+                            Text {
+                                text: root.entry.code-shown ? root.entry.code : "••• •••";
+                                font-family: Theme.mono-font;
+                                font-size: Theme.text-sm;
+                                color: root.entry.code-shown ? Theme.p.text-primary : Theme.p.text-muted;
+                                vertical-alignment: center;
+                            }
+                            if root.entry.code-shown: Text {
+                                text: "\{root.entry.code-remaining}\{VaultText.seconds-suffix}";
+                                font-family: Theme.ui-font;
+                                font-size: Theme.text-xs;
+                                color: root.entry.code-remaining <= 5 ? Theme.p.warning : Theme.p.text-muted;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+                // The button copies the current code, also while the code is hidden.
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        kind: "icon";
+                        width: 32px;
+                        height-of: 32px;
+                        icon: Icons.copy;
+                        tooltip: VaultText.copy-code;
+                        clicked => {
+                            Session.copy-code(root.entry.id);
                         }
                     }
                 }
             }
-            // The button copies the current code, also while the code is hidden.
+            // Fixed slots keep the columns in line also for rows without the marks.
             VerticalLayout {
                 alignment: center;
-                Button {
-                    kind: "icon";
-                    width: 32px;
-                    height-of: 32px;
-                    icon: Icons.copy;
-                    tooltip: VaultText.copy-code;
-                    clicked => {
-                        Session.copy-code(root.entry.id);
-                    }
+                width: 14px;
+                if root.entry.has-otp && !Session.codes-view: Icon {
+                    width: 14px;
+                    height: 14px;
+                    d: Icons.clock;
+                    ink: Theme.p.text-muted;
                 }
             }
-        }
-        // Fixed slots keep the columns in line also for rows without the marks.
-        VerticalLayout {
-            alignment: center;
-            width: 14px;
-            if root.entry.has-otp && !Session.codes-view: Icon {
+            VerticalLayout {
+                alignment: center;
                 width: 14px;
-                height: 14px;
-                d: Icons.clock;
-                ink: Theme.p.text-muted;
-            }
-        }
-        VerticalLayout {
-            alignment: center;
-            width: 14px;
-            if root.entry.favorite: Icon {
-                width: 14px;
-                height: 14px;
-                d: Icons.star;
-                ink: Theme.p.accent;
-                fill: Theme.p.accent;
+                if root.entry.favorite: Icon {
+                    width: 14px;
+                    height: 14px;
+                    d: Icons.star;
+                    ink: Theme.p.accent;
+                    fill: Theme.p.accent;
+                }
             }
         }
     }
 }
 
 export component ItemList inherits Rectangle {
-    property <length> row-step: 58px;
+    property <length> row-step: 42px;
+    property <length> header-step: 30px;
     property <int> selected-index: Session.selected-index;
+    property <ItemRow> selected-row: Session.items[self.selected-index];
+    property <length> selected-y: self.selected-index * self.row-step + self.selected-row.headers-above * self.header-step;
+    // The last row counts all group headers of the list.
+    property <int> headers: Session.items[Session.items.length - 1].headers-above;
     changed selected-index => {
-        list.show-range(self.selected-index * self.row-step, self.selected-index * self.row-step + self.row-step);
+        if self.selected-index >= 0 {
+            // The first row of a group comes into view together with its header.
+            list.show-range(self.selected-y - (self.selected-row.group != "" ? self.header-step : 0px), self.selected-y + self.row-step);
+        }
     }
     VerticalLayout {
-        // The sidebar shows the filter and its count. Without the sidebar, the list shows them.
-        if Theme.narrow: HorizontalLayout {
+        HorizontalLayout {
             padding-left: 18px;
-            padding-right: 18px;
-            padding-top: 4px;
+            padding-right: 12px;
+            padding-top: 2px;
             padding-bottom: 8px;
             spacing: 8px;
             Line {
                 line: 28px;
-                horizontal-stretch: 1;
+                horizontal-stretch: 0;
                 text: Session.filter-title;
                 font-size: Theme.text-md;
                 font-weight: 600;
@@ -433,10 +487,20 @@ export component ItemList inherits Rectangle {
             }
             Line {
                 line: 28px;
+                horizontal-stretch: 1;
                 text: Session.items.length;
                 font-family: Theme.ui-font;
                 font-size: Theme.text-sm;
                 color: Theme.p.text-muted;
+            }
+            if Session.filter == "all": Button {
+                kind: "ghost";
+                height-of: 28px;
+                radius: 9px;
+                text: Session.group-by-tag ? VaultText.group-tags : VaultText.group-none;
+                clicked => {
+                    Session.set-group-by-tag(!Session.group-by-tag);
+                }
             }
         }
         if Session.items.length == 0: VerticalLayout {
@@ -473,15 +537,40 @@ export component ItemList inherits Rectangle {
         list := Scroll {
             visible: Session.items.length > 0;
             vertical-stretch: 1;
-            content-height: Session.items.length * root.row-step + 8px;
-            for row[index] in Session.items: ItemRowView {
+            content-height: Session.items.length * root.row-step + root.headers * root.header-step + 8px;
+            for row[index] in Session.items: Rectangle {
+                property <length> head: row.group != "" ? root.header-step : 0px;
                 x: 8px;
-                y: index * root.row-step;
+                y: index * root.row-step + row.headers-above * root.header-step - self.head;
                 width: parent.width - 16px;
-                entry: row;
-                current: row.id == Session.selected;
-                clicked => {
-                    Session.select(row.id);
+                height: self.head + root.row-step;
+                if row.group != "": HorizontalLayout {
+                    y: 0px;
+                    height: root.header-step;
+                    padding-left: 10px;
+                    padding-top: 6px;
+                    spacing: 8px;
+                    alignment: start;
+                    Line {
+                        text: row.group;
+                        font-size: Theme.text-xs;
+                        font-weight: 600;
+                        color: Theme.p.text-muted;
+                    }
+                    Line {
+                        text: row.group-count;
+                        font-size: Theme.text-xs;
+                        color: Theme.p.text-tertiary;
+                    }
+                }
+                ItemRowView {
+                    y: parent.head;
+                    width: parent.width;
+                    entry: row;
+                    current: row.id == Session.selected;
+                    clicked => {
+                        Session.select(row.id);
+                    }
                 }
             }
         }

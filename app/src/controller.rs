@@ -305,7 +305,15 @@ fn item_row(item: &Item, code_shown: bool, time: u64) -> ItemRow {
         subtitle: view::subtitle(item).into(),
         username: item.username.as_str().into(),
         host: view::host(&item.url).into(),
-        tags: item.tags.join(", ").into(),
+        tags: ModelRc::new(VecModel::from(
+            item.tags
+                .iter()
+                .map(|tag| SharedString::from(tag.as_str()))
+                .collect::<Vec<_>>(),
+        )),
+        group: SharedString::default(),
+        group_count: 0,
+        headers_above: 0,
         letter: view::letter(&item.title).into(),
         favorite: item.favorite,
         has_otp: !item.otp.trim().is_empty(),
@@ -863,20 +871,42 @@ impl Controller {
             let Some(vault) = state.vault.as_ref() else {
                 return;
             };
-            let visible = view::visible(vault.items(), &filter, &state.query);
+            // A search and the other sections show one list without groups.
+            let grouped = state.settings.group_by_tag
+                && filter == Filter::All
+                && state.query.trim().is_empty();
+            let groups = if grouped {
+                view::groups(vault.items(), &filter, &state.query)
+            } else {
+                vec![view::Group {
+                    label: String::new(),
+                    ids: view::visible(vault.items(), &filter, &state.query),
+                }]
+            };
             let codes_view = filter == Filter::Otp;
             let time = u64::try_from(now()).unwrap_or(0);
-            let rows: Vec<ItemRow> = visible
-                .iter()
-                .filter_map(|id| vault.item(*id))
-                .map(|item| {
-                    item_row(
+            let mut rows: Vec<ItemRow> = Vec::new();
+            let mut headers = 0;
+            for group in &groups {
+                if !group.label.is_empty() {
+                    headers += 1;
+                }
+                let items = group.ids.iter().filter_map(|id| vault.item(*id));
+                for (position, item) in items.enumerate() {
+                    let mut row = item_row(
                         item,
                         codes_view && state.revealed_codes.contains(&item.id),
                         time,
-                    )
-                })
-                .collect();
+                    );
+                    if position == 0 {
+                        row.group = group.label.as_str().into();
+                        row.group_count = i32::try_from(group.ids.len()).unwrap_or(i32::MAX);
+                    }
+                    row.headers_above = headers;
+                    rows.push(row);
+                }
+            }
+            let visible: Vec<ItemId> = groups.into_iter().flat_map(|group| group.ids).collect();
             let total = vault.items().len();
             // A selection outside the list closes the details. The controller does not select a
             // different item.
@@ -1096,9 +1126,15 @@ impl Controller {
     }
 
     fn copy(&self, field: &str) {
+        let selected = self.state.borrow().selected;
+        self.copy_of(selected, field);
+    }
+
+    fn copy_of(&self, id: Option<ItemId>, field: &str) {
         let value: Option<(Zeroizing<String>, &str)> = {
             let state = self.state.borrow();
-            state.selected_item().and_then(|item| {
+            let item = id.and_then(|id| state.vault.as_ref()?.item(id));
+            item.and_then(|item| {
                 let (value, message) = match field {
                     "password" => (item.password.clone(), text::PASSWORD_COPIED),
                     "username" => (item.username.clone(), text::USERNAME_COPIED),
@@ -1745,6 +1781,15 @@ impl Controller {
         self.save_settings();
     }
 
+    fn set_group_by_tag(&self, on: bool) {
+        self.state.borrow_mut().settings.group_by_tag = on;
+        if let Some(app) = self.app() {
+            app.global::<Session>().set_group_by_tag(on);
+        }
+        self.save_settings();
+        self.refresh_list();
+    }
+
     fn set_clipboard_seconds(&self, seconds: i32) {
         self.state.borrow_mut().settings.clipboard_seconds = u32::try_from(seconds).unwrap_or(20);
         if let Some(app) = self.app() {
@@ -1949,6 +1994,7 @@ pub(crate) fn connect(app: &AppWindow, settings: Settings) {
     app.global::<Theme>().set_key_hints(settings.key_hints);
     let session = app.global::<Session>();
     session.set_version(env!("CARGO_PKG_VERSION").into());
+    session.set_group_by_tag(settings.group_by_tag);
     let saved = &settings.generator;
     session.set_gen(GenOptions {
         length: i32::try_from(saved.length).unwrap_or(20),
@@ -2033,6 +2079,8 @@ pub(crate) fn connect(app: &AppWindow, settings: Settings) {
     session.on_select(|id| with(|c| c.select(ItemId::from_hex(&id))));
     session.on_move_selection(|delta| with(|c| c.move_selection(delta)));
     session.on_copy(|field| with(|c| c.copy(&field)));
+    session.on_copy_item(|id, field| with(|c| c.copy_of(ItemId::from_hex(&id), &field)));
+    session.on_set_group_by_tag(|on| with(|c| c.set_group_by_tag(on)));
     session.on_toggle_code(|id| with(|c| c.toggle_code(&id)));
     session.on_copy_code(|id| with(|c| c.copy_code(&id)));
     session.on_reveal(|show| with(|c| c.reveal(show)));

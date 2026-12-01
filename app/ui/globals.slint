@@ -1,14 +1,19 @@
 export enum Screen { welcome, unlock, create, vault }
 
-// A row of the item list. A narrow row shows the subtitle below the title. A wide row shows the
-// user name, the host of the website and the tags in columns.
+// A row of the item list. A narrow row shows the subtitle after the title. A wide row shows the
+// host of the website, the tags and the user name.
 export struct ItemRow {
     id: string,
     title: string,
     subtitle: string,
     username: string,
     host: string,
-    tags: string,
+    tags: [string],
+    // The label of the group that starts at this row. The other rows have an empty label.
+    group: string,
+    group-count: int,
+    // The number of group headers above the row, with the header of the row itself.
+    headers-above: int,
     letter: string,
     favorite: bool,
     has-otp: bool,
@@ -150,6 +155,11 @@ export global Session {
     callback select(string);
     callback move-selection(int);
     callback copy(string);
+    // Copies a field of the item with this ID: "username" or "password".
+    callback copy-item(string, string);
+    // The list of all items shows the favorites and the tags as groups.
+    in property <bool> group-by-tag: true;
+    callback set-group-by-tag(bool);
     callback reveal(bool);
     // The list shows the section One-time codes: each row with a code has its code, hidden
     // until a click.
