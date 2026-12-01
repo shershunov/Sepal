@@ -24,8 +24,11 @@ separator=$'\x1f'
 CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$cargo_home=cargo"
 CARGO_ENCODED_RUSTFLAGS+="$separator--remap-path-prefix=$sysroot=rust"
 CARGO_ENCODED_RUSTFLAGS+="$separator--remap-path-prefix=$repository=sepal"
-# A clean Windows has no VCRUNTIME140.dll, so the binary contains the C runtime.
+# A clean Windows has no VCRUNTIME140.dll, so the binary contains the Visual C++ runtime.
 CARGO_ENCODED_RUSTFLAGS+="$separator-Ctarget-feature=+crt-static"
+# The universal C runtime is a part of Windows 10 and later, so the binary uses its DLLs.
+CARGO_ENCODED_RUSTFLAGS+="$separator-Clink-arg=/NODEFAULTLIB:libucrt.lib"
+CARGO_ENCODED_RUSTFLAGS+="$separator-Clink-arg=/DEFAULTLIB:ucrt.lib"
 export CARGO_ENCODED_RUSTFLAGS
 # A separate target folder keeps the usual builds without the flags. With `--target`, the flags
 # apply only to the binary and not to the build scripts.
