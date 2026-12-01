@@ -4846,12 +4846,10 @@ dependencies = [
  "base32",
  "constant_time_eq",
  "hmac",
- "percent-encoding",
  "rand",
  "serde",
  "sha1",
  "sha2",
- "url",
  "zeroize",
 ]
 
