@@ -1,0 +1,330 @@
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Button, Field, FormRow, Icon, Line } from "widgets.slint";
+import { Session } from "globals.slint";
+
+export global UnlockText {
+    out property <string> product: "Sepal";
+    out property <string> welcome: "A vault is one encrypted file on this computer.";
+    out property <string> create: "Create vault";
+    out property <string> open: "Open vault…";
+    out property <string> master-password: "Master password";
+    out property <string> unlock: "Unlock";
+    out property <string> unlocking: "Unlocking…";
+    out property <string> creating: "Creating…";
+    out property <string> other: "Open another vault…";
+    out property <string> create-title: "Create vault";
+    out property <string> location: "File";
+    out property <string> browse: "Browse…";
+    out property <string> no-location: "Select a file";
+    out property <string> confirm: "Repeat the master password";
+    out property <string> password-hint: "Sepal can't recover a lost master password.";
+    out property <string> password-placeholder: "8 or more characters";
+    out property <string> restore-backup: "Restore backup…";
+    out property <string> cancel: "Cancel";
+    out property <string> show: "Show";
+    out property <string> hide: "Hide";
+    out property <string> caps-lock: "Caps Lock";
+    out property <string> caps-lock-on: "Caps Lock is on";
+}
+
+component Card inherits Rectangle {
+    Rectangle {
+        width: min(400px, root.width - 32px);
+        height: content.preferred-height;
+        x: (root.width - self.width) / 2;
+        y: max(Theme.title-height, (root.height - self.height) / 2 - 24px);
+        border-radius: Theme.radius-dialog;
+        background: Theme.p.bg-surface;
+        content := VerticalLayout {
+            padding: 28px;
+            spacing: 16px;
+            @children
+        }
+    }
+}
+
+component Heading inherits VerticalLayout {
+    in property <string> title;
+    in property <string> subtitle;
+    spacing: 4px;
+    Text {
+        text: root.title;
+        font-family: Theme.ui-font;
+        font-size: Theme.text-xl;
+        font-weight: 600;
+        letter-spacing: -0.02 * Theme.text-xl;
+        color: Theme.p.text-primary;
+    }
+    // The subtitle can be a folder path without spaces. It breaks at any character.
+    if root.subtitle != "": Text {
+        text: root.subtitle;
+        font-family: Theme.ui-font;
+        font-size: Theme.text-sm;
+        color: Theme.p.text-muted;
+        wrap: char-wrap;
+    }
+}
+
+component ErrorLine inherits Text {
+    font-family: Theme.ui-font;
+    font-size: Theme.text-xs;
+    color: Theme.p.danger-ink;
+    wrap: word-wrap;
+}
+
+// A password field with a show button. While the field has the focus and Caps Lock is on, a badge
+// shows the Caps Lock state. The badge is inside the field, so the layout stays the same.
+export component PasswordField inherits Field {
+    in-out property <bool> show;
+    property <bool> caps-visible: root.has-focus && Session.caps-lock;
+    password: true;
+    revealed: root.show;
+    mono: root.show;
+    end-space: root.caps-visible ? 36px + caps.width + 6px : 36px;
+    typed => {
+        Session.check-caps();
+    }
+    changed has-focus => {
+        if self.has-focus {
+            Session.check-caps();
+        }
+    }
+    caps := Rectangle {
+        visible: root.caps-visible;
+        x: root.width - 38px - self.width - 4px;
+        y: (root.height - self.height) / 2;
+        width: caps-text.preferred-width + 16px;
+        height: Theme.tag-height;
+        border-radius: self.height / 2;
+        background: Theme.p.warning-bg;
+        accessible-role: text;
+        accessible-label: UnlockText.caps-lock-on;
+        caps-text := Text {
+            text: UnlockText.caps-lock;
+            font-family: Theme.ui-font;
+            font-size: Theme.text-xs;
+            font-weight: 600;
+            color: Theme.p.warning-ink;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+    Button {
+        x: root.width - self.width - 4px;
+        y: (root.height - self.height) / 2;
+        width: 34px;
+        kind: "icon";
+        height-of: 34px;
+        icon: root.show ? Icons.eye-off : Icons.eye;
+        tooltip: root.show ? UnlockText.hide : UnlockText.show;
+        clicked => {
+            root.show = !root.show;
+        }
+    }
+}
+
+export component WelcomeView inherits Rectangle {
+    Card {
+        Heading {
+            title: UnlockText.product;
+            subtitle: UnlockText.welcome;
+        }
+        Button {
+            kind: "primary";
+            text: UnlockText.create;
+            icon: Icons.file-plus;
+            horizontal-stretch: 1;
+            clicked => {
+                Session.show-create();
+            }
+        }
+        Button {
+            text: UnlockText.open;
+            icon: Icons.folder-open;
+            horizontal-stretch: 1;
+            clicked => {
+                Session.browse-open();
+            }
+        }
+    }
+}
+
+export component UnlockView inherits Rectangle {
+    init => {
+        password.focus-input();
+    }
+    function submit() {
+        if !Session.busy && password.text != "" {
+            Session.unlock(password.text);
+            password.text = "";
+        }
+    }
+    Card {
+        Heading {
+            title: Session.vault-name;
+            subtitle: Session.vault-folder;
+        }
+        FormRow {
+            label: UnlockText.master-password;
+            password := PasswordField {
+                label: UnlockText.master-password;
+                invalid: Session.unlock-error != "";
+                edited => {
+                    Session.unlock-error = "";
+                }
+                accepted => {
+                    root.submit();
+                }
+            }
+        }
+        if Session.unlock-error != "": ErrorLine {
+            text: Session.unlock-error;
+        }
+        if Session.can-restore && Session.unlock-error != "": HorizontalLayout {
+            alignment: start;
+            Button {
+                kind: "ghost";
+                text: UnlockText.restore-backup;
+                icon: Icons.history;
+                enabled: !Session.busy;
+                clicked => {
+                    Session.restore-from-backup();
+                }
+            }
+        }
+        if Session.unlock-note != "" && Session.unlock-error == "": Text {
+            text: Session.unlock-note;
+            font-family: Theme.ui-font;
+            font-size: Theme.text-xs;
+            color: Theme.p.text-secondary;
+            wrap: word-wrap;
+        }
+        Button {
+            kind: "primary";
+            text: Session.busy ? UnlockText.unlocking : UnlockText.unlock;
+            icon: Icons.lock-open;
+            key: "Enter";
+            enabled: !Session.busy;
+            horizontal-stretch: 1;
+            clicked => {
+                root.submit();
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Button {
+                kind: "ghost";
+                text: UnlockText.other;
+                enabled: !Session.busy;
+                clicked => {
+                    Session.browse-open();
+                }
+            }
+            Rectangle { }
+            Button {
+                kind: "ghost";
+                text: UnlockText.create;
+                enabled: !Session.busy;
+                clicked => {
+                    Session.show-create();
+                }
+            }
+        }
+    }
+}
+
+export component CreateView inherits Rectangle {
+    init => {
+        password.focus-input();
+    }
+    function submit() {
+        if !Session.busy {
+            Session.create(password.text, confirm.text);
+            if Session.create-error == "" {
+                password.text = "";
+                confirm.text = "";
+            }
+        }
+    }
+    Card {
+        Heading {
+            title: UnlockText.create-title;
+        }
+        FormRow {
+            label: UnlockText.location;
+            HorizontalLayout {
+                spacing: 8px;
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: Theme.form-control-height;
+                    border-radius: Theme.radius-control;
+                    background: Theme.p.bg-input;
+                    Line {
+                        x: Theme.control-padding;
+                        width: parent.width - 2 * Theme.control-padding;
+                        height: parent.height;
+                        line: parent.height;
+                        text: Session.create-path != "" ? Session.create-path : UnlockText.no-location;
+                        font-size: Theme.text-sm;
+                        color: Session.create-path != "" ? Theme.p.text-primary : Theme.p.text-muted;
+                    }
+                }
+                Button {
+                    text: UnlockText.browse;
+                    height-of: Theme.form-control-height;
+                    clicked => {
+                        Session.browse-create();
+                    }
+                }
+            }
+        }
+        FormRow {
+            label: UnlockText.master-password;
+            hint: UnlockText.password-hint;
+            password := PasswordField {
+                label: UnlockText.master-password;
+                placeholder: UnlockText.password-placeholder;
+                accepted => {
+                    confirm.focus-input();
+                }
+            }
+        }
+        FormRow {
+            label: UnlockText.confirm;
+            confirm := PasswordField {
+                label: UnlockText.confirm;
+                accepted => {
+                    root.submit();
+                }
+            }
+        }
+        if Session.create-error != "": ErrorLine {
+            text: Session.create-error;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+            Button {
+                kind: "ghost";
+                text: UnlockText.cancel;
+                enabled: !Session.busy;
+                clicked => {
+                    password.text = "";
+                    confirm.text = "";
+                    Session.cancel-create();
+                }
+            }
+            Button {
+                kind: "primary";
+                text: Session.busy ? UnlockText.creating : UnlockText.create;
+                key: "Enter";
+                enabled: !Session.busy;
+                clicked => {
+                    root.submit();
+                }
+            }
+        }
+    }
+}

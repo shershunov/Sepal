@@ -1,0 +1,2445 @@
+//! The window state and the callback handlers.
+//!
+//! The controller lives on the window thread. Slow work runs on other threads. There, Sepal opens
+//! and creates vaults, changes the master password, imports files and shows file dialogs. The
+//! results come back through the event loop.
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use sepal_core::generator::{self, Options};
+use sepal_core::otp::Otp;
+use sepal_core::{
+    CustomField, DamageReport, Item, ItemId, KdfParams, NewSlot, OpenError, Opened, RekeyError,
+    Vault, store,
+};
+use slint::platform::WindowEvent as SlintEvent;
+use slint::winit_030::WinitWindowAccessor as _;
+use slint::winit_030::winit::event::{ElementState, WindowEvent as WinitEvent};
+use slint::winit_030::winit::keyboard::ModifiersState;
+use slint::{ComponentHandle as _, Model as _, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use zeroize::Zeroizing;
+
+use crate::clipboard::Clipboard;
+use crate::os::dialog::{self, Filter as FileFilter};
+use crate::palette::{self, Action};
+use crate::settings::{self, Settings};
+use crate::transfer;
+use crate::view::{self, Filter};
+use crate::{
+    AppWindow, BackupRow, Detail, Draft, FieldRow, GenOptions, ItemRow, PaletteRow, SchemeRow,
+    Screen, Session, SideEntry, TextClip, Theme, WindowCtl,
+};
+
+mod text {
+    pub(super) const OPEN_TITLE: &str = "Open vault";
+    pub(super) const CREATE_TITLE: &str = "Create vault";
+    pub(super) const DEFAULT_FILE: &str = "Vault.sepal";
+    pub(super) const WRONG_PASSWORD: &str =
+        "The master password is wrong. Check the keyboard layout.";
+    pub(super) const NOT_VAULT: &str = "The file isn't a Sepal vault. Open another vault.";
+    pub(super) const NEWER_VERSION: &str =
+        "This vault needs a newer version of Sepal. Update Sepal.";
+    pub(super) const HEADER_DAMAGED: &str =
+        "The vault file is damaged, or the master password is wrong. Restore a backup.";
+    pub(super) const HEADER_DAMAGED_NO_BACKUPS: &str = "The vault file is damaged, or the master password is wrong. Enter the master password again, or open a copy of the vault.";
+    pub(super) const RANDOM: &str = "Windows couldn't make random numbers. Try again.";
+    pub(super) const NO_MEMORY: &str =
+        "Sepal can't get the memory to unlock this vault. Close other apps and try again.";
+    pub(super) const MISSING_FILE: &str = "The vault file doesn't exist. Open another vault.";
+    pub(super) const SELECT_FILE: &str = "Select a file for the vault.";
+    pub(super) const SHORT_PASSWORD: &str = "Enter a master password of 8 or more characters.";
+    pub(super) const NO_MATCH: &str = "Enter the same master password in the two fields.";
+    pub(super) const ENTER_TITLE: &str = "Enter a title.";
+    pub(super) const ENTER_OTP: &str = "Enter the setup key or the otpauth:// link.";
+    pub(super) const REPAIRED: &str =
+        "Sepal repaired damage in the vault file. Keep a copy of the file on another disk.";
+    pub(super) const PASSWORD_COPIED: &str = "Password copied";
+    pub(super) const USERNAME_COPIED: &str = "User name copied";
+    pub(super) const WEBSITE_COPIED: &str = "Website copied";
+    pub(super) const NOTES_COPIED: &str = "Notes copied";
+    pub(super) const FIELD_NAME: &str = "Enter a name for each extra field.";
+    pub(super) const CODE_COPIED: &str = "One-time code copied";
+    pub(super) const COPY_FAILED: &str = "Another app uses the clipboard. Copy again.";
+    pub(super) const EDITED: &str = "Edited";
+    pub(super) const IMPORT_TITLE: &str = "Import items";
+    pub(super) const EXPORT_TITLE: &str = "Export items";
+    pub(super) const EXPORT_FILE: &str = "Sepal export.csv";
+    pub(super) const NOTHING_TO_IMPORT: &str = "The file has no new items.";
+    pub(super) const WRONG_CURRENT: &str =
+        "The current master password is wrong. Check the keyboard layout.";
+    pub(super) const ENTER_CURRENT: &str = "Enter the current master password.";
+    pub(super) const PASSWORD_CHANGED: &str = "Master password changed";
+    pub(super) const PROTECTION_CHANGED: &str = "Protection changed";
+    pub(super) const ENTER_NEW: &str = "Enter a new master password.";
+    pub(super) const CHANGE_FAILED: &str =
+        "Can't change the master password. Close other apps to free memory and try again.";
+    pub(super) const SAVE_FAILED: &str = "Can't save the vault. The last change is only in memory. Check that the disk has free space and that the file isn't read-only.";
+    pub(super) const READ_FAILED: &str =
+        "Can't read the vault file. Close other apps that use it and try again.";
+    pub(super) const CREATE_FAILED: &str = "Can't create the vault. Select another folder.";
+    pub(super) const FILE_EXISTS: &str = "A file with this name exists. Select another name.";
+    pub(super) const EXPORT_FAILED: &str = "Can't export the items. Select another folder.";
+    pub(super) const RESTORE_FAILED: &str =
+        "Can't restore the backup. Close other apps that use the vault file and try again.";
+    pub(super) const SETTINGS_FAILED: &str =
+        "Can't save the settings. Sepal will use them until it closes.";
+    pub(super) const IMPORT_READ_FAILED: &str =
+        "Can't read the file. Close other apps that use it and try again.";
+    pub(super) const NO_CHARACTERS: &str = "Turn on one or more character types.";
+    pub(super) const WEAK: &str = "Weak password. Increase the length.";
+    pub(super) const RESTORE_TITLE: &str = "Restore backup";
+    pub(super) const RESTORED: &str = "Unlock the restored vault with its master password.";
+    pub(super) const SAVE_LOST: &str = "Sepal couldn't save the last change before the lock. The vault file has the earlier version.";
+    pub(super) const CHANGED_OUTSIDE: &str =
+        "Another app changed the vault file. Sepal kept that version as a backup.";
+}
+
+const MIN_PASSWORD_CHARS: usize = 8;
+const WEAK_BITS: f64 = 70.0;
+const TOAST_TIME: Duration = Duration::from_millis(2500);
+const SAVE_RETRY_TIME: Duration = Duration::from_secs(10);
+
+#[derive(Default)]
+struct State {
+    settings: Settings,
+    path: Option<PathBuf>,
+    vault: Option<Vault>,
+    filter: Option<Filter>,
+    query: String,
+    visible: Vec<ItemId>,
+    selected: Option<ItemId>,
+    revealed: bool,
+    /// Indexes of the hidden extra fields that the user revealed.
+    revealed_fields: Vec<usize>,
+    /// Items in the One-time codes section that show their code.
+    revealed_codes: Vec<ItemId>,
+    busy: bool,
+    clipboard: Clipboard,
+    toast_until: Option<std::time::Instant>,
+    /// The file stamp after the last read or save. A different stamp means that another program
+    /// wrote the file.
+    stamp: Option<store::Stamp>,
+    palette: Vec<palette::Entry>,
+    /// In the order of the backup list: the UI refers to a backup by its index.
+    backups: Vec<store::Backup>,
+    /// The KeePass file that waits for its master password.
+    keepass: Option<Vec<u8>>,
+    /// After a failed save, the time of the next attempt. The change is only in memory until a
+    /// save passes.
+    save_retry: Option<std::time::Instant>,
+}
+
+impl State {
+    fn filter(&self) -> Filter {
+        self.filter.clone().unwrap_or(Filter::All)
+    }
+
+    fn hide(&mut self) {
+        self.revealed = false;
+        self.revealed_fields.clear();
+    }
+
+    fn selected_item(&self) -> Option<&Item> {
+        self.vault.as_ref()?.item(self.selected?)
+    }
+}
+
+pub(crate) struct Controller {
+    app: slint::Weak<AppWindow>,
+    state: RefCell<State>,
+    items: Rc<VecModel<ItemRow>>,
+    sections: Rc<VecModel<SideEntry>>,
+    tags: Rc<VecModel<SideEntry>>,
+    detail_tags: Rc<VecModel<SharedString>>,
+    detail_fields: Rc<VecModel<FieldRow>>,
+    draft_fields: Rc<VecModel<FieldRow>>,
+    palette_rows: Rc<VecModel<PaletteRow>>,
+    timer: Timer,
+}
+
+thread_local! {
+    static CONTROLLER: RefCell<Option<Rc<Controller>>> = const { RefCell::new(None) };
+}
+
+/// Runs `action` with the controller of this thread. The thread of the window has one.
+fn with(action: impl FnOnce(&Controller)) {
+    let controller = CONTROLLER.with_borrow(Clone::clone);
+    if let Some(controller) = controller {
+        action(&controller);
+    }
+}
+
+/// Runs `action` on the thread of the window with its controller.
+fn later(action: impl FnOnce(&Controller) + Send + 'static) {
+    // The loop ends only when the window closes. Then the result has no use.
+    let _ = slint::invoke_from_event_loop(move || with(action));
+}
+
+/// The byte range of a selection in a text field. Returns `None` for an empty selection or for an
+/// offset that is not at a character boundary.
+fn selection(value: &str, anchor: i32, cursor: i32) -> Option<std::ops::Range<usize>> {
+    let anchor = usize::try_from(anchor).ok()?;
+    let cursor = usize::try_from(cursor).ok()?;
+    let range = anchor.min(cursor)..anchor.max(cursor);
+    (!range.is_empty() && value.get(range.clone()).is_some()).then_some(range)
+}
+
+/// Returns the selected text of a field and the text of the field without it.
+fn split_selection(value: &str, anchor: i32, cursor: i32) -> Option<(&str, String)> {
+    let range = selection(value, anchor, cursor)?;
+    let selected = value.get(range.clone())?;
+    let rest = format!("{}{}", value.get(..range.start)?, value.get(range.end..)?);
+    Some((selected, rest))
+}
+
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|time| i64::try_from(time.as_secs()).ok())
+        .unwrap_or(0)
+}
+
+fn vault_filter() -> FileFilter {
+    FileFilter {
+        name: "Sepal vault (*.sepal)",
+        pattern: "*.sepal",
+        extension: "sepal",
+    }
+}
+
+fn open_error_text(error: &OpenError) -> &'static str {
+    match error {
+        OpenError::NotVault => text::NOT_VAULT,
+        OpenError::UnsupportedVersion(_) => text::NEWER_VERSION,
+        OpenError::WrongPassword => text::WRONG_PASSWORD,
+        OpenError::HeaderDamaged => text::HEADER_DAMAGED,
+        OpenError::UnsupportedKdf => text::NEWER_VERSION,
+        OpenError::Random => text::RANDOM,
+        OpenError::Kdf => text::NO_MEMORY,
+    }
+}
+
+/// Returns the note for a damaged file and its tone. A clean file has no note. The step
+/// "Restore a backup." is in the note only if the vault has backups.
+fn report_note(report: &DamageReport, has_backups: bool) -> Option<(String, bool)> {
+    if report.is_clean() {
+        return None;
+    }
+    if report.is_fully_restored() {
+        return Some((text::REPAIRED.to_owned(), false));
+    }
+    let lost = report.missing_items + report.old_items;
+    let mut note = if lost > 0 {
+        let items = if lost == 1 { "item is" } else { "items are" };
+        format!("The vault file is damaged, and {lost} {items} lost.")
+    } else {
+        "The vault file is damaged. Some items are possibly lost.".to_owned()
+    };
+    if has_backups {
+        note.push_str(" Restore a backup.");
+    }
+    Some((note, true))
+}
+
+/// Returns the default path of a new vault: the first free name in the Documents folder of the
+/// user. Returns an empty text if that folder does not exist or has no free name.
+fn default_vault_path() -> String {
+    std::env::var_os("USERPROFILE")
+        .map(|profile| PathBuf::from(profile).join("Documents"))
+        .filter(|folder| folder.is_dir())
+        .and_then(|folder| free_vault_path(&folder))
+        .map_or_else(String::new, |path| path.display().to_string())
+}
+
+/// The first of the names "Vault.sepal", "Vault 2.sepal" and so on that no file in `folder` has.
+fn free_vault_path(folder: &Path) -> Option<PathBuf> {
+    let default = Path::new(text::DEFAULT_FILE);
+    let stem = default.file_stem()?.to_str()?;
+    let extension = default.extension()?.to_str()?;
+    (1..100)
+        .map(|number| match number {
+            1 => folder.join(text::DEFAULT_FILE),
+            _ => folder.join(format!("{stem} {number}.{extension}")),
+        })
+        .find(|path| !path.exists())
+}
+
+fn csv_filter() -> FileFilter {
+    FileFilter {
+        name: "CSV file (*.csv)",
+        pattern: "*.csv",
+        extension: "csv",
+    }
+}
+
+fn import_filter() -> FileFilter {
+    FileFilter {
+        name: "CSV or KeePass file (*.csv, *.kdbx)",
+        pattern: "*.csv;*.kdbx",
+        extension: "csv",
+    }
+}
+
+fn import_message(added: usize, known: usize) -> String {
+    let items = if added == 1 { "item" } else { "items" };
+    let duplicates = if known == 1 {
+        "duplicate"
+    } else {
+        "duplicates"
+    };
+    match known {
+        0 => format!("Imported {added} {items}"),
+        _ => format!("Imported {added} {items}, skipped {known} {duplicates}"),
+    }
+}
+
+fn item_row(item: &Item, code_shown: bool, time: u64) -> ItemRow {
+    let otp = code_shown.then(|| Otp::parse(&item.otp).ok()).flatten();
+    ItemRow {
+        id: item.id.to_hex().into(),
+        title: item.title.as_str().into(),
+        subtitle: view::subtitle(item).into(),
+        username: item.username.as_str().into(),
+        host: view::host(&item.url).into(),
+        tags: item.tags.join(", ").into(),
+        letter: view::letter(&item.title).into(),
+        favorite: item.favorite,
+        has_otp: !item.otp.trim().is_empty(),
+        code_shown: otp.is_some(),
+        code: otp
+            .as_ref()
+            .map_or_else(String::new, |otp| view::format_code(&otp.code(time)))
+            .into(),
+        code_remaining: otp
+            .as_ref()
+            .and_then(|otp| i32::try_from(otp.remaining(time)).ok())
+            .unwrap_or(0),
+    }
+}
+
+fn file_label(path: &Path) -> (String, String) {
+    let name = path
+        .file_stem()
+        .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
+    let folder = path
+        .parent()
+        .map_or_else(String::new, |folder| folder.display().to_string());
+    (name, folder)
+}
+
+fn options_from(choice: &GenOptions) -> Options {
+    Options {
+        length: usize::try_from(choice.length).unwrap_or(20),
+        lowercase: choice.lowercase,
+        uppercase: choice.uppercase,
+        digits: choice.digits,
+        symbols: choice.symbols,
+        avoid_similar: choice.avoid_similar,
+    }
+}
+
+fn owner(app: &AppWindow) -> isize {
+    use slint::winit_030::winit::raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
+    app.window()
+        .with_winit_window(
+            |window| match window.window_handle().map(|handle| handle.as_raw()) {
+                Ok(RawWindowHandle::Win32(handle)) => handle.hwnd.get(),
+                _ => 0,
+            },
+        )
+        .unwrap_or(0)
+}
+
+impl Controller {
+    fn app(&self) -> Option<AppWindow> {
+        self.app.upgrade()
+    }
+
+    fn toast(&self, message: &str) {
+        if let Some(app) = self.app() {
+            app.global::<Session>().set_toast(message.into());
+        }
+        self.state.borrow_mut().toast_until = Some(std::time::Instant::now() + TOAST_TIME);
+    }
+
+    /// Shows a warning in the note of the vault view: something failed, and no data is lost.
+    fn show_warning(&self, message: &str) {
+        if let Some(app) = self.app() {
+            let session = app.global::<Session>();
+            session.set_report(message.into());
+            session.set_report_loss(false);
+            session.set_report_backups(false);
+        }
+    }
+
+    /// Shows an error in the note of the vault view. A note stays until the user closes it.
+    fn show_error(&self, message: &str) {
+        if let Some(app) = self.app() {
+            let session = app.global::<Session>();
+            session.set_report(message.into());
+            session.set_report_loss(true);
+            session.set_report_backups(false);
+        }
+    }
+
+    fn show_backups(&self) {
+        self.open_settings();
+        if let Some(app) = self.app() {
+            app.global::<Session>()
+                .set_settings_section("backups".into());
+        }
+    }
+
+    fn show_about(&self) {
+        self.open_settings();
+        if let Some(app) = self.app() {
+            app.global::<Session>().set_settings_section("about".into());
+        }
+    }
+
+    /// Shows a file dialog that starts in the backup folder. Writes the selected backup over the
+    /// vault file. The current file goes to the backup folder first.
+    fn restore_from_backup(&self) {
+        let Some(app) = self.app() else { return };
+        let Some(path) = self.state.borrow().path.clone() else {
+            return;
+        };
+        let owner = owner(&app);
+        let folder = store::backup_folder(&path);
+        std::thread::spawn(move || {
+            let selected = dialog::select(
+                owner,
+                text::RESTORE_TITLE,
+                vault_filter(),
+                None,
+                false,
+                Some(&folder),
+            );
+            if let Some(backup) = selected {
+                later(move |controller| controller.write_backup(&backup));
+            }
+        });
+    }
+
+    fn write_backup(&self, backup: &Path) {
+        let Some(path) = self.state.borrow().path.clone() else {
+            return;
+        };
+        let result = store::read(backup).and_then(|bytes| store::save(&path, &bytes));
+        let Some(app) = self.app() else { return };
+        let session = app.global::<Session>();
+        match result {
+            Ok(()) => {
+                session.set_unlock_error(SharedString::new());
+                session.set_can_restore(false);
+                session.set_unlock_note(text::RESTORED.into());
+            }
+            Err(_) => session.set_unlock_error(text::RESTORE_FAILED.into()),
+        }
+    }
+
+    fn save_settings(&self) {
+        let settings = self.state.borrow().settings.clone();
+        if settings::save(&settings).is_err() {
+            self.show_warning(text::SETTINGS_FAILED);
+        }
+    }
+
+    fn show_start_screen(&self) {
+        let Some(app) = self.app() else { return };
+        let session = app.global::<Session>();
+        let path = self.state.borrow().path.clone();
+        match path {
+            Some(path) => {
+                let (name, folder) = file_label(&path);
+                session.set_vault_name(name.into());
+                session.set_vault_folder(folder.into());
+                session.set_screen(Screen::Unlock);
+            }
+            None => session.set_screen(Screen::Welcome),
+        }
+    }
+
+    /// Shows the state of Caps Lock. A second check after 60 ms catches a key message that
+    /// Windows handles after the key event of the window.
+    fn check_caps(&self) {
+        self.show_caps();
+        Timer::single_shot(Duration::from_millis(60), || with(Self::show_caps));
+    }
+
+    fn show_caps(&self) {
+        let on = crate::os::keyboard::caps_lock_on();
+        // Demo screenshots show the badge without the real Caps Lock key.
+        #[cfg(feature = "demo")]
+        let on = on || std::env::var_os("SEPAL_DEMO_CAPS").is_some();
+        if let Some(app) = self.app() {
+            app.global::<Session>().set_caps_lock(on);
+        }
+    }
+
+    fn set_busy(&self, busy: bool) {
+        self.state.borrow_mut().busy = busy;
+        if let Some(app) = self.app() {
+            app.global::<Session>().set_busy(busy);
+        }
+    }
+
+    fn browse_open(&self) {
+        let Some(app) = self.app() else { return };
+        let owner = owner(&app);
+        std::thread::spawn(move || {
+            if let Some(path) =
+                dialog::select(owner, text::OPEN_TITLE, vault_filter(), None, false, None)
+            {
+                later(move |controller| controller.use_vault_file(path));
+            }
+        });
+    }
+
+    fn use_vault_file(&self, path: PathBuf) {
+        {
+            let mut state = self.state.borrow_mut();
+            state.path = Some(path.clone());
+            state.settings.vault = Some(path);
+        }
+        self.save_settings();
+        if let Some(app) = self.app() {
+            app.global::<Session>()
+                .set_unlock_error(SharedString::new());
+        }
+        self.show_start_screen();
+    }
+
+    fn browse_create(&self) {
+        let Some(app) = self.app() else { return };
+        let owner = owner(&app);
+        let current = app.global::<Session>().get_create_path();
+        let initial = if current.is_empty() {
+            PathBuf::from(text::DEFAULT_FILE)
+        } else {
+            PathBuf::from(current.as_str())
+        };
+        std::thread::spawn(move || {
+            // Sepal never writes a new vault over a file. Thus this dialog does not ask if it can
+            // replace a file.
+            if let Some(path) = dialog::select(
+                owner,
+                text::CREATE_TITLE,
+                vault_filter(),
+                Some(&initial),
+                false,
+                None,
+            ) {
+                later(move |controller| {
+                    if let Some(app) = controller.app() {
+                        let session = app.global::<Session>();
+                        let error = if path.exists() { text::FILE_EXISTS } else { "" };
+                        session.set_create_path(path.display().to_string().into());
+                        session.set_create_error(error.into());
+                    }
+                });
+            }
+        });
+    }
+
+    fn unlock(&self, password: &str) {
+        let Some(path) = self.state.borrow().path.clone() else {
+            return;
+        };
+        if self.state.borrow().busy {
+            return;
+        }
+        self.set_busy(true);
+        let password = Zeroizing::new(password.to_owned());
+        std::thread::spawn(move || {
+            let result = match store::read_with_stamp(&path) {
+                Ok((bytes, stamp)) => Vault::open(&bytes, password.as_bytes())
+                    .map(|opened| (opened, stamp))
+                    .map_err(|error| open_error_text(&error).to_owned()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    Err(text::MISSING_FILE.to_owned())
+                }
+                Err(_) => Err(text::READ_FAILED.to_owned()),
+            };
+            later(move |controller| controller.finish_unlock(result));
+        });
+    }
+
+    fn finish_unlock(&self, result: Result<(Opened, store::Stamp), String>) {
+        self.set_busy(false);
+        let Some(app) = self.app() else { return };
+        app.global::<Session>().set_unlock_note(SharedString::new());
+        match result {
+            Ok((opened, stamp)) => {
+                let has_backups = self.has_backups();
+                let note = report_note(&opened.report, has_backups);
+                let repaired = opened.report.is_fully_restored() && !opened.report.is_clean();
+                {
+                    let mut state = self.state.borrow_mut();
+                    state.vault = Some(opened.vault);
+                    state.stamp = Some(stamp);
+                }
+                let session = app.global::<Session>();
+                let (text, loss) = note.unwrap_or_default();
+                session.set_report(text.into());
+                session.set_report_loss(loss);
+                session.set_report_backups(loss && has_backups);
+                session.set_can_restore(false);
+                if repaired {
+                    self.persist();
+                }
+                self.enter_vault();
+            }
+            Err(message) => {
+                // The user can restore a damaged vault from a backup. The unlock screen then shows
+                // the restore button.
+                let damage = [text::HEADER_DAMAGED, text::NOT_VAULT, text::READ_FAILED]
+                    .contains(&message.as_str());
+                let has_backups = self.has_backups();
+                // The message names the step "Restore a backup" only if the vault has backups.
+                let message = if message == text::HEADER_DAMAGED && !has_backups {
+                    text::HEADER_DAMAGED_NO_BACKUPS.to_owned()
+                } else {
+                    message
+                };
+                let session = app.global::<Session>();
+                session.set_unlock_error(message.into());
+                session.set_can_restore(damage && has_backups);
+            }
+        }
+    }
+
+    fn has_backups(&self) -> bool {
+        self.state
+            .borrow()
+            .path
+            .as_deref()
+            .and_then(|path| store::backups(path).ok())
+            .is_some_and(|backups| !backups.is_empty())
+    }
+
+    fn create(&self, password: &str, confirm: &str) {
+        let Some(app) = self.app() else { return };
+        let session = app.global::<Session>();
+        let path = session.get_create_path().to_string();
+        let error = if path.is_empty() {
+            Some(text::SELECT_FILE)
+        } else if password.chars().count() < MIN_PASSWORD_CHARS {
+            Some(text::SHORT_PASSWORD)
+        } else if password != confirm {
+            Some(text::NO_MATCH)
+        } else {
+            None
+        };
+        if let Some(error) = error {
+            session.set_create_error(error.into());
+            return;
+        }
+        session.set_create_error(SharedString::new());
+        let path = PathBuf::from(path);
+        let name = file_label(&path).0;
+        let password = Zeroizing::new(password.to_owned());
+        self.set_busy(true);
+        std::thread::spawn(move || {
+            let result = Vault::create(&name, password.as_bytes(), KdfParams::DEFAULT)
+                .map_err(|_| text::CREATE_FAILED)
+                .and_then(|mut vault| {
+                    let bytes = vault.to_file_bytes().map_err(|_| text::CREATE_FAILED)?;
+                    store::create(&path, &bytes).map_err(|error| match error.kind() {
+                        std::io::ErrorKind::AlreadyExists => text::FILE_EXISTS,
+                        _ => text::CREATE_FAILED,
+                    })?;
+                    let stamp = store::stamp(&path).ok();
+                    Ok((vault, path, stamp))
+                });
+            later(move |controller| controller.finish_create(result));
+        });
+    }
+
+    fn finish_create(&self, result: Result<(Vault, PathBuf, Option<store::Stamp>), &'static str>) {
+        self.set_busy(false);
+        let Some(app) = self.app() else { return };
+        match result {
+            Ok((vault, path, stamp)) => {
+                {
+                    let mut state = self.state.borrow_mut();
+                    state.vault = Some(vault);
+                    state.stamp = stamp;
+                    state.path = Some(path.clone());
+                    state.settings.vault = Some(path);
+                }
+                self.save_settings();
+                let session = app.global::<Session>();
+                session.set_create_path(SharedString::new());
+                session.set_report(SharedString::new());
+                let (name, folder) =
+                    file_label(self.state.borrow().path.as_deref().unwrap_or(Path::new("")));
+                session.set_vault_name(name.into());
+                session.set_vault_folder(folder.into());
+                self.enter_vault();
+            }
+            Err(error) => app.global::<Session>().set_create_error(error.into()),
+        }
+    }
+
+    fn enter_vault(&self) {
+        {
+            let mut state = self.state.borrow_mut();
+            state.filter = Some(Filter::All);
+            state.query.clear();
+            state.selected = None;
+            state.hide();
+        }
+        if let Some(app) = self.app() {
+            let session = app.global::<Session>();
+            session.set_query(SharedString::new());
+            session.set_editing(false);
+            session.set_screen(Screen::Vault);
+        }
+        self.refresh_all();
+    }
+
+    /// Writes the vault to its file. Returns true after a successful save. A failure shows a
+    /// message, keeps the vault in memory and sets the time of the next attempt.
+    ///
+    /// If another program wrote the file after the last read or save of Sepal, the save still
+    /// runs. The backup folder then keeps the version of the other program, and a note tells the
+    /// user.
+    fn persist(&self) -> bool {
+        let result = {
+            let mut state = self.state.borrow_mut();
+            let known = state.stamp;
+            let path = state.path.clone();
+            match (state.vault.as_mut(), path) {
+                (Some(vault), Some(path)) => {
+                    let current = store::stamp(&path).ok();
+                    let outside = known.is_some() && current.is_some() && known != current;
+                    let saved = vault
+                        .to_file_bytes()
+                        .map_err(|error| error.to_string())
+                        .and_then(|bytes| {
+                            store::save(&path, &bytes).map_err(|error| error.to_string())
+                        });
+                    if saved.is_ok() {
+                        state.stamp = store::stamp(&path).ok();
+                    }
+                    saved.map(|()| outside)
+                }
+                _ => Ok(false),
+            }
+        };
+        match result {
+            Ok(outside) => {
+                let retried = self.state.borrow_mut().save_retry.take().is_some();
+                if let Some(app) = self.app() {
+                    let session = app.global::<Session>();
+                    // The save passed. The note about a change that is only in memory is false.
+                    if retried && session.get_report() == text::SAVE_FAILED {
+                        session.set_report(SharedString::new());
+                    }
+                    if outside {
+                        session.set_report(text::CHANGED_OUTSIDE.into());
+                        session.set_report_loss(false);
+                        session.set_report_backups(true);
+                    }
+                    if session.get_settings_open() {
+                        self.refresh_backups();
+                    }
+                }
+                true
+            }
+            Err(_) => {
+                self.state.borrow_mut().save_retry =
+                    Some(std::time::Instant::now() + SAVE_RETRY_TIME);
+                self.show_error(text::SAVE_FAILED);
+                false
+            }
+        }
+    }
+
+    fn lock(&self) {
+        // A change that is only in memory gets one more save attempt. If it fails, the lock still
+        // occurs: an unlocked vault is a larger risk than the loss of the last change.
+        let pending = self.state.borrow().save_retry.is_some();
+        let lost = pending && !self.persist();
+        {
+            let mut state = self.state.borrow_mut();
+            state.save_retry = None;
+            state.vault = None;
+            state.selected = None;
+            state.visible.clear();
+            state.hide();
+            state.query.clear();
+            state.clipboard.clear();
+            state.stamp = None;
+            state.palette.clear();
+            state.backups.clear();
+            state.keepass = None;
+            state.revealed_codes.clear();
+        }
+        self.palette_rows.set_vec(Vec::new());
+        self.items.set_vec(Vec::new());
+        self.sections.set_vec(Vec::new());
+        self.tags.set_vec(Vec::new());
+        self.detail_tags.set_vec(Vec::new());
+        self.detail_fields.set_vec(Vec::new());
+        self.draft_fields.set_vec(Vec::new());
+        if let Some(app) = self.app() {
+            let session = app.global::<Session>();
+            session.set_detail(Detail::default());
+            session.set_draft(Draft::default());
+            session.set_editing(false);
+            session.set_generator_open(false);
+            session.set_generated(SharedString::new());
+            session.set_confirm_delete(false);
+            session.set_palette_open(false);
+            session.set_confirm_export(false);
+            session.set_confirm_restore(-1);
+            session.set_keepass_open(false);
+            session.set_keepass_error(SharedString::new());
+            session.set_settings_open(false);
+            session.set_password_error(SharedString::new());
+            session.set_backups(ModelRc::default());
+            session.set_query(SharedString::new());
+            session.set_report(SharedString::new());
+            session.set_report_backups(false);
+            session.set_unlock_error(SharedString::new());
+            session.set_can_restore(false);
+        }
+        self.show_start_screen();
+        if lost && let Some(app) = self.app() {
+            app.global::<Session>()
+                .set_unlock_note(text::SAVE_LOST.into());
+        }
+    }
+
+    fn refresh_all(&self) {
+        self.refresh_sidebar();
+        self.refresh_list();
+        self.refresh_detail();
+    }
+
+    fn refresh_sidebar(&self) {
+        let state = self.state.borrow();
+        let Some(vault) = state.vault.as_ref() else {
+            return;
+        };
+        let sections: Vec<SideEntry> = view::sections(vault.items())
+            .into_iter()
+            .map(|(filter, count)| SideEntry {
+                id: filter.id().into(),
+                label: filter.title().into(),
+                count: i32::try_from(count).unwrap_or(i32::MAX),
+            })
+            .collect();
+        let tags: Vec<SideEntry> = view::tags(vault.items())
+            .into_iter()
+            .map(|(tag, count)| {
+                let filter = Filter::Tag(tag);
+                SideEntry {
+                    id: filter.id().into(),
+                    label: filter.title().into(),
+                    count: i32::try_from(count).unwrap_or(i32::MAX),
+                }
+            })
+            .collect();
+        self.sections.set_vec(sections);
+        self.tags.set_vec(tags);
+    }
+
+    fn refresh_list(&self) {
+        let Some(app) = self.app() else { return };
+        let rows = {
+            let mut state = self.state.borrow_mut();
+            let filter = state.filter();
+            // A code shows only while the list stays in the section One-time codes.
+            if filter != Filter::Otp {
+                state.revealed_codes.clear();
+            }
+            let Some(vault) = state.vault.as_ref() else {
+                return;
+            };
+            let visible = view::visible(vault.items(), &filter, &state.query);
+            let codes_view = filter == Filter::Otp;
+            let time = u64::try_from(now()).unwrap_or(0);
+            let rows: Vec<ItemRow> = visible
+                .iter()
+                .filter_map(|id| vault.item(*id))
+                .map(|item| {
+                    item_row(
+                        item,
+                        codes_view && state.revealed_codes.contains(&item.id),
+                        time,
+                    )
+                })
+                .collect();
+            let total = vault.items().len();
+            // A selection outside the list closes the details. The controller does not select a
+            // different item.
+            let keep = state.selected.is_some_and(|id| visible.contains(&id));
+            if !keep {
+                state.selected = None;
+                state.hide();
+            }
+            state.visible = visible;
+            let session = app.global::<Session>();
+            session.set_total(i32::try_from(total).unwrap_or(i32::MAX));
+            session.set_filter(filter.id().into());
+            session.set_codes_view(codes_view);
+            session.set_filter_title(filter.title().into());
+            rows
+        };
+        self.items.set_vec(rows);
+        self.refresh_selection();
+    }
+
+    /// Copies the current code of a list item, also while the code is hidden.
+    fn copy_code(&self, id: &str) {
+        let Some(id) = ItemId::from_hex(id) else {
+            return;
+        };
+        let code = {
+            let state = self.state.borrow();
+            state
+                .vault
+                .as_ref()
+                .and_then(|vault| vault.item(id))
+                .and_then(|item| Otp::parse(&item.otp).ok())
+                .map(|otp| Zeroizing::new(otp.code(u64::try_from(now()).unwrap_or(0))))
+        };
+        let Some(code) = code else {
+            return;
+        };
+        let result = self.state.borrow_mut().clipboard.copy(&code);
+        match result {
+            Ok(()) => self.toast(text::CODE_COPIED),
+            Err(_) => self.show_error(text::COPY_FAILED),
+        }
+    }
+
+    fn toggle_code(&self, id: &str) {
+        let Some(id) = ItemId::from_hex(id) else {
+            return;
+        };
+        {
+            let mut state = self.state.borrow_mut();
+            if let Some(index) = state.revealed_codes.iter().position(|shown| *shown == id) {
+                state.revealed_codes.remove(index);
+            } else {
+                state.revealed_codes.push(id);
+            }
+        }
+        self.refresh_code_rows(Some(id));
+    }
+
+    /// Writes the rows of the list with a shown code again, or only the row of `only`. The other
+    /// rows keep their instances, so the list does not move.
+    fn refresh_code_rows(&self, only: Option<ItemId>) {
+        let state = self.state.borrow();
+        let Some(vault) = state.vault.as_ref() else {
+            return;
+        };
+        let codes_view = state.filter() == Filter::Otp;
+        let time = u64::try_from(now()).unwrap_or(0);
+        for (index, id) in state.visible.iter().enumerate() {
+            let shown = codes_view && state.revealed_codes.contains(id);
+            let wanted = only.map_or(shown, |only| only == *id);
+            if !wanted || index >= self.items.row_count() {
+                continue;
+            }
+            if let Some(item) = vault.item(*id) {
+                self.items.set_row_data(index, item_row(item, shown, time));
+            }
+        }
+    }
+
+    fn refresh_selection(&self) {
+        let Some(app) = self.app() else { return };
+        let state = self.state.borrow();
+        let session = app.global::<Session>();
+        let index = state
+            .selected
+            .and_then(|id| state.visible.iter().position(|visible| *visible == id))
+            .and_then(|index| i32::try_from(index).ok())
+            .unwrap_or(-1);
+        session.set_selected(
+            state
+                .selected
+                .map_or_else(String::new, |id| id.to_hex())
+                .into(),
+        );
+        session.set_selected_index(index);
+    }
+
+    fn refresh_detail(&self) {
+        let Some(app) = self.app() else { return };
+        let session = app.global::<Session>();
+        let state = self.state.borrow();
+        let Some(item) = state.selected_item() else {
+            session.set_detail(Detail::default());
+            self.detail_fields.set_vec(Vec::new());
+            return;
+        };
+        self.detail_fields.set_vec(
+            item.fields
+                .iter()
+                .enumerate()
+                .map(|(index, field)| {
+                    let revealed = !field.hidden || state.revealed_fields.contains(&index);
+                    FieldRow {
+                        name: field.name.as_str().into(),
+                        value: if revealed {
+                            field.value.as_str().into()
+                        } else {
+                            SharedString::new()
+                        },
+                        hidden: field.hidden,
+                        revealed,
+                    }
+                })
+                .collect::<Vec<_>>(),
+        );
+        let otp = Otp::parse(&item.otp).ok();
+        self.detail_tags.set_vec(
+            item.tags
+                .iter()
+                .map(|tag| SharedString::from(tag.as_str()))
+                .collect::<Vec<_>>(),
+        );
+        let modified = crate::os::time::local_date(item.modified)
+            .map_or_else(String::new, |date| format!("{} {date}", text::EDITED));
+        session.set_detail(Detail {
+            id: item.id.to_hex().into(),
+            title: item.title.as_str().into(),
+            username: item.username.as_str().into(),
+            url: item.url.as_str().into(),
+            notes: item.notes.as_str().into(),
+            has_password: !item.password.is_empty(),
+            password: if state.revealed {
+                item.password.as_str().into()
+            } else {
+                SharedString::new()
+            },
+            revealed: state.revealed,
+            has_otp: !item.otp.trim().is_empty(),
+            otp_valid: otp.is_some(),
+            otp_period: otp
+                .as_ref()
+                .and_then(|otp| i32::try_from(otp.period()).ok())
+                .unwrap_or(30),
+            tags: ModelRc::from(self.detail_tags.clone()),
+            favorite: item.favorite,
+            modified: modified.into(),
+        });
+        self.refresh_otp();
+    }
+
+    /// Writes the one-time code of the selected item and its remaining seconds. The timer calls
+    /// it each second. The other values of the details stay as they are.
+    fn refresh_otp(&self) {
+        let Some(app) = self.app() else { return };
+        let otp = self
+            .state
+            .borrow()
+            .selected_item()
+            .and_then(|item| Otp::parse(&item.otp).ok());
+        let time = u64::try_from(now()).unwrap_or(0);
+        let session = app.global::<Session>();
+        session.set_otp_code(
+            otp.as_ref()
+                .map_or_else(String::new, |otp| view::format_code(&otp.code(time)))
+                .into(),
+        );
+        session.set_otp_remaining(
+            otp.as_ref()
+                .and_then(|otp| i32::try_from(otp.remaining(time)).ok())
+                .unwrap_or(0),
+        );
+    }
+
+    fn select(&self, id: Option<ItemId>) {
+        {
+            let mut state = self.state.borrow_mut();
+            if state.selected != id {
+                state.hide();
+            }
+            state.selected = id;
+        }
+        self.refresh_selection();
+        self.refresh_detail();
+    }
+
+    fn move_selection(&self, delta: i32) {
+        let next = {
+            let state = self.state.borrow();
+            if state.visible.is_empty() {
+                return;
+            }
+            let last = state.visible.len().saturating_sub(1);
+            let current = state
+                .selected
+                .and_then(|id| state.visible.iter().position(|visible| *visible == id));
+            let index = match (current, delta) {
+                (None, _) => 0,
+                (Some(index), delta) if delta < 0 => {
+                    index.saturating_sub(delta.unsigned_abs() as usize)
+                }
+                (Some(index), delta) => (index + delta.unsigned_abs() as usize).min(last),
+            };
+            state.visible.get(index).copied()
+        };
+        self.select(next);
+    }
+
+    fn copy(&self, field: &str) {
+        let value: Option<(Zeroizing<String>, &str)> = {
+            let state = self.state.borrow();
+            state.selected_item().and_then(|item| {
+                let (value, message) = match field {
+                    "password" => (item.password.clone(), text::PASSWORD_COPIED),
+                    "username" => (item.username.clone(), text::USERNAME_COPIED),
+                    "url" => (item.url.clone(), text::WEBSITE_COPIED),
+                    "notes" => (item.notes.clone(), text::NOTES_COPIED),
+                    "otp" => (
+                        Otp::parse(&item.otp).map_or_else(
+                            |_| String::new(),
+                            |otp| otp.code(u64::try_from(now()).unwrap_or(0)),
+                        ),
+                        text::CODE_COPIED,
+                    ),
+                    _ => return None,
+                };
+                (!value.is_empty()).then(|| (Zeroizing::new(value), message))
+            })
+        };
+        let Some((value, message)) = value else {
+            return;
+        };
+        let result = self.state.borrow_mut().clipboard.copy(&value);
+        match result {
+            Ok(()) => self.toast(message),
+            Err(_) => self.show_error(text::COPY_FAILED),
+        }
+    }
+
+    fn copy_selection(&self, value: &str, anchor: i32, cursor: i32) -> bool {
+        split_selection(value, anchor, cursor).is_some_and(|(selected, _)| self.copy_text(selected))
+    }
+
+    /// Returns the field text without the selection, or `None` if the copy failed.
+    fn cut_selection(&self, value: &str, anchor: i32, cursor: i32) -> Option<String> {
+        let (selected, rest) = split_selection(value, anchor, cursor)?;
+        self.copy_text(selected).then_some(rest)
+    }
+
+    fn copy_text(&self, value: &str) -> bool {
+        let result = self.state.borrow_mut().clipboard.copy(value);
+        if result.is_err() {
+            self.show_error(text::COPY_FAILED);
+        }
+        result.is_ok()
+    }
+
+    fn reveal(&self, show: bool) {
+        self.state.borrow_mut().revealed = show;
+        self.refresh_detail();
+    }
+
+    fn reveal_field(&self, index: i32, show: bool) {
+        let Ok(index) = usize::try_from(index) else {
+            return;
+        };
+        {
+            let mut state = self.state.borrow_mut();
+            state.revealed_fields.retain(|&revealed| revealed != index);
+            if show {
+                state.revealed_fields.push(index);
+            }
+        }
+        self.refresh_detail();
+    }
+
+    fn copy_field(&self, index: i32) {
+        let value = {
+            let state = self.state.borrow();
+            usize::try_from(index)
+                .ok()
+                .and_then(|index| state.selected_item()?.fields.get(index))
+                .filter(|field| !field.value.is_empty())
+                .map(|field| (Zeroizing::new(field.value.clone()), field.name.clone()))
+        };
+        let Some((value, name)) = value else {
+            return;
+        };
+        let result = self.state.borrow_mut().clipboard.copy(&value);
+        match result {
+            Ok(()) => self.toast(&format!("{name} copied")),
+            Err(_) => self.show_error(text::COPY_FAILED),
+        }
+    }
+
+    fn add_field(&self) {
+        self.draft_fields.push(FieldRow {
+            hidden: true,
+            ..FieldRow::default()
+        });
+    }
+
+    fn remove_field(&self, index: i32) {
+        if let Ok(index) = usize::try_from(index)
+            && index < self.draft_fields.row_count()
+        {
+            self.draft_fields.remove(index);
+        }
+    }
+
+    fn edit_field(&self, index: i32, row: FieldRow) {
+        if let Ok(index) = usize::try_from(index)
+            && index < self.draft_fields.row_count()
+        {
+            self.draft_fields.set_row_data(index, row);
+        }
+    }
+
+    fn toggle_favorite(&self) {
+        let changed = {
+            let mut state = self.state.borrow_mut();
+            let Some(mut item) = state.selected_item().cloned() else {
+                return;
+            };
+            item.favorite = !item.favorite;
+            state.vault.as_mut().is_some_and(|vault| vault.update(item))
+        };
+        if changed {
+            self.persist();
+            self.refresh_all();
+        }
+    }
+
+    fn new_item(&self) {
+        let Some(app) = self.app() else { return };
+        let filter = self.state.borrow().filter();
+        let session = app.global::<Session>();
+        session.set_draft(Draft {
+            tags: match &filter {
+                Filter::Tag(tag) => tag.as_str().into(),
+                _ => SharedString::new(),
+            },
+            favorite: filter == Filter::Favorites,
+            ..Draft::default()
+        });
+        self.draft_fields.set_vec(Vec::new());
+        session.set_form_error(SharedString::new());
+        session.set_generator_open(false);
+        session.set_editing(true);
+    }
+
+    fn edit_item(&self) {
+        let Some(app) = self.app() else { return };
+        let draft = {
+            let state = self.state.borrow();
+            let Some(item) = state.selected_item() else {
+                return;
+            };
+            Draft {
+                id: item.id.to_hex().into(),
+                title: item.title.as_str().into(),
+                username: item.username.as_str().into(),
+                password: item.password.as_str().into(),
+                url: item.url.as_str().into(),
+                otp: item.otp.as_str().into(),
+                tags: item.tags.join(", ").into(),
+                notes: item.notes.as_str().into(),
+                favorite: item.favorite,
+            }
+        };
+        let fields: Vec<FieldRow> =
+            self.state
+                .borrow()
+                .selected_item()
+                .map_or_else(Vec::new, |item| {
+                    item.fields
+                        .iter()
+                        .map(|field| FieldRow {
+                            name: field.name.as_str().into(),
+                            value: field.value.as_str().into(),
+                            hidden: field.hidden,
+                            revealed: false,
+                        })
+                        .collect()
+                });
+        self.draft_fields.set_vec(fields);
+        let session = app.global::<Session>();
+        session.set_draft(draft);
+        session.set_form_error(SharedString::new());
+        session.set_generator_open(false);
+        session.set_editing(true);
+    }
+
+    fn save_draft(&self, draft: &Draft) {
+        let Some(app) = self.app() else { return };
+        let session = app.global::<Session>();
+        let title = draft.title.trim();
+        let otp = draft.otp.trim();
+        if title.is_empty() {
+            session.set_form_error_field("title".into());
+            session.set_form_error(text::ENTER_TITLE.into());
+            return;
+        }
+        if !otp.is_empty() && Otp::parse(otp).is_err() {
+            session.set_form_error_field("otp".into());
+            session.set_form_error(text::ENTER_OTP.into());
+            return;
+        }
+        let rows: Vec<FieldRow> = self.draft_fields.iter().collect();
+        if rows
+            .iter()
+            .any(|row| row.name.trim().is_empty() && !row.value.is_empty())
+        {
+            session.set_form_error_field("fields".into());
+            session.set_form_error(text::FIELD_NAME.into());
+            return;
+        }
+        let fields: Vec<CustomField> = rows
+            .iter()
+            .filter(|row| !row.name.trim().is_empty())
+            .map(|row| {
+                let mut field = CustomField::default();
+                row.name.trim().clone_into(&mut field.name);
+                row.value.as_str().clone_into(&mut field.value);
+                field.hidden = row.hidden;
+                field
+            })
+            .collect();
+        let id = ItemId::from_hex(&draft.id);
+        let saved = {
+            let mut state = self.state.borrow_mut();
+            let Some(vault) = state.vault.as_mut() else {
+                return;
+            };
+            let mut item = id
+                .and_then(|id| vault.item(id).cloned())
+                .unwrap_or_default();
+            title.clone_into(&mut item.title);
+            draft.username.as_str().clone_into(&mut item.username);
+            draft.password.as_str().clone_into(&mut item.password);
+            draft.url.trim().clone_into(&mut item.url);
+            otp.clone_into(&mut item.otp);
+            draft.notes.as_str().clone_into(&mut item.notes);
+            item.tags = view::parse_tags(&draft.tags);
+            item.favorite = draft.favorite;
+            item.fields = fields;
+            let saved = match id {
+                Some(_) => vault.update(item).then_some(id).flatten(),
+                None => vault.add(item).ok(),
+            };
+            if saved.is_some() {
+                state.selected = saved;
+                state.hide();
+            }
+            saved
+        };
+        if saved.is_none() {
+            return;
+        }
+        session.set_draft(Draft::default());
+        self.draft_fields.set_vec(Vec::new());
+        session.set_form_error(SharedString::new());
+        session.set_generator_open(false);
+        session.set_generated(SharedString::new());
+        session.set_editing(false);
+        self.persist();
+        self.refresh_all();
+    }
+
+    fn delete_item(&self) {
+        let removed = {
+            let mut state = self.state.borrow_mut();
+            let Some(id) = state.selected else { return };
+            let position = state.visible.iter().position(|visible| *visible == id);
+            let next = position.and_then(|index| {
+                state
+                    .visible
+                    .get(index + 1)
+                    .or_else(|| {
+                        index
+                            .checked_sub(1)
+                            .and_then(|index| state.visible.get(index))
+                    })
+                    .copied()
+            });
+            let removed = state.vault.as_mut().is_some_and(|vault| vault.remove(id));
+            if removed {
+                state.selected = next;
+                state.hide();
+            }
+            removed
+        };
+        if removed {
+            self.persist();
+            self.refresh_all();
+        }
+    }
+
+    fn generate(&self, choice: &GenOptions) {
+        let Some(app) = self.app() else { return };
+        let options = options_from(choice);
+        let session = app.global::<Session>();
+        match generator::generate(&options) {
+            Ok(password) => {
+                session.set_generated(password.as_str().into());
+                let note = if options.entropy_bits() < WEAK_BITS {
+                    text::WEAK
+                } else {
+                    ""
+                };
+                session.set_generator_note(note.into());
+                session.set_generator_error(false);
+            }
+            Err(error) => {
+                session.set_generated(SharedString::new());
+                let note = match error {
+                    generator::GeneratorError::NoCharacters | generator::GeneratorError::Length => {
+                        text::NO_CHARACTERS
+                    }
+                    generator::GeneratorError::Random => text::RANDOM,
+                };
+                session.set_generator_note(note.into());
+                session.set_generator_error(true);
+            }
+        }
+        let mut state = self.state.borrow_mut();
+        let generator = &mut state.settings.generator;
+        generator.length = u32::try_from(choice.length).unwrap_or(20);
+        generator.lowercase = choice.lowercase;
+        generator.uppercase = choice.uppercase;
+        generator.digits = choice.digits;
+        generator.symbols = choice.symbols;
+        generator.avoid_similar = choice.avoid_similar;
+    }
+
+    fn palette_search(&self, query: &str) {
+        let rows = {
+            let mut state = self.state.borrow_mut();
+            let entries = match state.vault.as_ref() {
+                Some(vault) => {
+                    let selected = state.selected.and_then(|id| vault.item(id));
+                    palette::entries(vault.items(), selected, query)
+                }
+                None => Vec::new(),
+            };
+            let rows: Vec<PaletteRow> = entries
+                .iter()
+                .map(|entry| PaletteRow {
+                    label: entry.label.as_str().into(),
+                    detail: entry.detail.as_str().into(),
+                    icon: entry.icon.into(),
+                    key: entry.key.into(),
+                })
+                .collect();
+            state.palette = entries;
+            rows
+        };
+        self.palette_rows.set_vec(rows);
+        if let Some(app) = self.app() {
+            app.global::<Session>().set_palette_index(0);
+        }
+    }
+
+    fn palette_run(&self, index: i32) {
+        let action = {
+            let state = self.state.borrow();
+            usize::try_from(index)
+                .ok()
+                .and_then(|index| state.palette.get(index))
+                .map(|entry| entry.action.clone())
+        };
+        let Some(action) = action else { return };
+        if let Some(app) = self.app() {
+            app.global::<Session>().set_palette_open(false);
+        }
+        self.state.borrow_mut().palette.clear();
+        self.palette_rows.set_vec(Vec::new());
+        match action {
+            Action::NewItem => self.new_item(),
+            Action::Copy(field) => self.copy(field),
+            Action::Edit => self.edit_item(),
+            Action::ToggleFavorite => self.toggle_favorite(),
+            Action::Delete => {
+                if let Some(app) = self.app() {
+                    app.global::<Session>().set_confirm_delete(true);
+                }
+            }
+            Action::Filter(filter) => {
+                self.state.borrow_mut().filter = Some(filter);
+                self.refresh_list();
+                self.refresh_detail();
+            }
+            Action::Import => self.import(),
+            Action::Export => {
+                if let Some(app) = self.app() {
+                    app.global::<Session>().set_confirm_export(true);
+                }
+            }
+            Action::Settings => self.open_settings(),
+            Action::About => self.show_about(),
+            Action::Lock => self.lock(),
+            Action::Open(id) => self.open_item(id),
+        }
+    }
+
+    fn import(&self) {
+        let Some(app) = self.app() else { return };
+        let owner = owner(&app);
+        std::thread::spawn(move || {
+            let Some(path) = dialog::select(
+                owner,
+                text::IMPORT_TITLE,
+                import_filter(),
+                None,
+                false,
+                None,
+            ) else {
+                return;
+            };
+            let data = match std::fs::read(&path) {
+                Ok(data) => Zeroizing::new(data),
+                Err(_) => {
+                    later(|controller| controller.show_error(text::IMPORT_READ_FAILED));
+                    return;
+                }
+            };
+            if transfer::is_keepass(&data) {
+                let name = path
+                    .file_name()
+                    .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+                let data = data.to_vec();
+                later(move |controller| controller.ask_keepass(&name, data));
+                return;
+            }
+            let result = transfer::parse(&data).map_err(|error| error.to_string());
+            later(move |controller| controller.finish_import(result));
+        });
+    }
+
+    fn ask_keepass(&self, name: &str, data: Vec<u8>) {
+        let Some(app) = self.app() else { return };
+        if self.state.borrow().vault.is_none() {
+            return;
+        }
+        self.state.borrow_mut().keepass = Some(data);
+        let session = app.global::<Session>();
+        session.set_keepass_file(name.into());
+        session.set_keepass_error(SharedString::new());
+        session.set_keepass_open(true);
+    }
+
+    fn import_keepass(&self, password: &str) {
+        if self.state.borrow().busy {
+            return;
+        }
+        let Some(data) = self.state.borrow().keepass.clone() else {
+            return;
+        };
+        self.set_busy(true);
+        let password = Zeroizing::new(password.to_owned());
+        std::thread::spawn(move || {
+            let result = transfer::parse_keepass(&data, &password);
+            later(move |controller| controller.finish_keepass(result));
+        });
+    }
+
+    fn finish_keepass(&self, result: Result<Vec<Item>, transfer::ImportError>) {
+        self.set_busy(false);
+        let Some(app) = self.app() else { return };
+        let session = app.global::<Session>();
+        if !session.get_keepass_open() {
+            return;
+        }
+        if let Err(error @ transfer::ImportError::KeePassPassword) = &result {
+            session.set_keepass_error(error.to_string().into());
+            return;
+        }
+        self.close_keepass();
+        self.finish_import(result.map_err(|error| error.to_string()));
+    }
+
+    fn close_keepass(&self) {
+        self.state.borrow_mut().keepass = None;
+        if let Some(app) = self.app() {
+            let session = app.global::<Session>();
+            session.set_keepass_open(false);
+            session.set_keepass_error(SharedString::new());
+        }
+    }
+
+    fn finish_import(&self, result: Result<Vec<Item>, String>) {
+        let items = match result {
+            Ok(items) => items,
+            Err(error) => {
+                self.show_error(&error);
+                return;
+            }
+        };
+        let (added, known) = {
+            let mut state = self.state.borrow_mut();
+            let Some(vault) = state.vault.as_mut() else {
+                return;
+            };
+            let mut added = 0;
+            let mut known = 0;
+            for item in items {
+                if transfer::is_known(&item, vault.items()) {
+                    known += 1;
+                } else if vault.add(item).is_ok() {
+                    added += 1;
+                }
+            }
+            (added, known)
+        };
+        if added == 0 {
+            self.toast(text::NOTHING_TO_IMPORT);
+            return;
+        }
+        self.persist();
+        self.refresh_all();
+        self.toast(&import_message(added, known));
+    }
+
+    fn export(&self) {
+        let Some(app) = self.app() else { return };
+        let owner = owner(&app);
+        let initial = PathBuf::from(text::EXPORT_FILE);
+        std::thread::spawn(move || {
+            if let Some(path) = dialog::select(
+                owner,
+                text::EXPORT_TITLE,
+                csv_filter(),
+                Some(&initial),
+                true,
+                None,
+            ) {
+                later(move |controller| controller.write_export(&path));
+            }
+        });
+    }
+
+    fn write_export(&self, path: &Path) {
+        let result = {
+            let state = self.state.borrow();
+            let Some(vault) = state.vault.as_ref() else {
+                return;
+            };
+            transfer::export(vault.items())
+                .map_err(|error| error.to_string())
+                .and_then(|data| {
+                    std::fs::write(path, data.as_slice()).map_err(|error| error.to_string())
+                })
+                .map(|()| vault.items().len())
+        };
+        match result {
+            Ok(1) => self.toast("Exported 1 item"),
+            Ok(count) => self.toast(&format!("Exported {count} items")),
+            Err(_) => self.show_error(text::EXPORT_FAILED),
+        }
+    }
+
+    fn open_settings(&self) {
+        let Some(app) = self.app() else { return };
+        let session = app.global::<Session>();
+        let schemes: Vec<SchemeRow> = crate::theme::SCHEMES
+            .iter()
+            .map(|scheme| {
+                let [base, accent, text] = crate::theme::sample(scheme);
+                SchemeRow {
+                    id: scheme.id.into(),
+                    name: scheme.name.into(),
+                    base,
+                    accent,
+                    text,
+                }
+            })
+            .collect();
+        session.set_schemes(ModelRc::new(VecModel::from(schemes)));
+        let cost = {
+            let state = self.state.borrow();
+            session.set_scheme(state.settings.scheme.as_str().into());
+            session.set_lock_minutes(i32::try_from(state.settings.lock_minutes).unwrap_or(5));
+            session.set_clipboard_seconds(
+                i32::try_from(state.settings.clipboard_seconds).unwrap_or(20),
+            );
+            let strong = state
+                .vault
+                .as_ref()
+                .and_then(Vault::kdf)
+                .is_some_and(|kdf| kdf == KdfParams::STRONG);
+            i32::from(strong)
+        };
+        session.set_cost(cost);
+        session.set_password_error(SharedString::new());
+        self.refresh_backups();
+        session.set_settings_open(true);
+    }
+
+    fn refresh_backups(&self) {
+        let Some(app) = self.app() else { return };
+        let backups = self
+            .state
+            .borrow()
+            .path
+            .as_deref()
+            .and_then(|path| store::backups(path).ok())
+            .unwrap_or_default();
+        let rows: Vec<BackupRow> = backups
+            .iter()
+            .map(|backup| {
+                let time = std::fs::metadata(&backup.path)
+                    .and_then(|metadata| metadata.modified())
+                    .ok()
+                    .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                    .and_then(|time| i64::try_from(time.as_secs()).ok());
+                let label = time
+                    .and_then(crate::os::time::local_date_time)
+                    .unwrap_or_else(|| backup.name.clone());
+                BackupRow {
+                    label: label.into(),
+                }
+            })
+            .collect();
+        let changed = self.state.borrow().backups != backups;
+        self.state.borrow_mut().backups = backups;
+        let session = app.global::<Session>();
+        // A save changes the order of the backups. The question then closes, so the user does not
+        // restore a different backup.
+        if changed {
+            session.set_confirm_restore(-1);
+        }
+        session.set_backups(ModelRc::new(VecModel::from(rows)));
+    }
+
+    fn set_scheme(&self, id: &str) {
+        let Some(app) = self.app() else { return };
+        crate::theme::apply(&app, id);
+        app.global::<Session>().set_scheme(id.into());
+        id.clone_into(&mut self.state.borrow_mut().settings.scheme);
+        self.save_settings();
+    }
+
+    fn set_lock_minutes(&self, minutes: i32) {
+        self.state.borrow_mut().settings.lock_minutes = u32::try_from(minutes).unwrap_or(5);
+        if let Some(app) = self.app() {
+            app.global::<Session>().set_lock_minutes(minutes);
+        }
+        self.save_settings();
+    }
+
+    fn set_key_hints(&self, on: bool) {
+        self.state.borrow_mut().settings.key_hints = on;
+        if let Some(app) = self.app() {
+            app.global::<Theme>().set_key_hints(on);
+        }
+        self.save_settings();
+    }
+
+    fn set_clipboard_seconds(&self, seconds: i32) {
+        self.state.borrow_mut().settings.clipboard_seconds = u32::try_from(seconds).unwrap_or(20);
+        if let Some(app) = self.app() {
+            app.global::<Session>().set_clipboard_seconds(seconds);
+        }
+        self.save_settings();
+    }
+
+    /// Changes the master password, the cost of the key derivation, or the two. The current
+    /// password must open a key slot. Thus a person at an open vault cannot replace the password.
+    /// Argon2 runs on a different thread for the check and for the new key slot.
+    fn change_password(&self, current: &str, new: &str, repeat: &str) {
+        let Some(app) = self.app() else { return };
+        let session = app.global::<Session>();
+        let kdf = if session.get_cost() == 1 {
+            KdfParams::STRONG
+        } else {
+            KdfParams::DEFAULT
+        };
+        // If the two fields of the new password are empty, the change keeps the current password.
+        // It applies only the selected cost.
+        let only_protection = new.is_empty() && repeat.is_empty();
+        let protection_changed = self
+            .state
+            .borrow()
+            .vault
+            .as_ref()
+            .and_then(Vault::kdf)
+            .is_some_and(|current_kdf| current_kdf != kdf);
+        let error = if current.is_empty() {
+            Some(text::ENTER_CURRENT)
+        } else if only_protection && !protection_changed {
+            Some(text::ENTER_NEW)
+        } else if !only_protection && new.chars().count() < MIN_PASSWORD_CHARS {
+            Some(text::SHORT_PASSWORD)
+        } else if new != repeat {
+            Some(text::NO_MATCH)
+        } else {
+            None
+        };
+        if let Some(error) = error {
+            session.set_password_error(error.into());
+            return;
+        }
+        if self.state.borrow().busy {
+            return;
+        }
+        let Some(rekey) = self.state.borrow().vault.as_ref().map(Vault::rekey) else {
+            return;
+        };
+        session.set_password_error(SharedString::new());
+        let current = Zeroizing::new(current.to_owned());
+        let password = Zeroizing::new(if only_protection { &*current } else { new }.to_owned());
+        self.set_busy(true);
+        std::thread::spawn(move || {
+            let result = rekey.run(current.as_bytes(), password.as_bytes(), kdf);
+            later(move |controller| controller.finish_change(result, only_protection));
+        });
+    }
+
+    fn finish_change(&self, result: Result<NewSlot, RekeyError>, only_protection: bool) {
+        self.set_busy(false);
+        let Some(app) = self.app() else { return };
+        let session = app.global::<Session>();
+        let slot = match result {
+            Ok(slot) => slot,
+            Err(error) => {
+                let message = match error {
+                    RekeyError::WrongPassword => text::WRONG_CURRENT,
+                    RekeyError::Vault(sepal_core::VaultError::Random) => text::RANDOM,
+                    RekeyError::Vault(_) => text::CHANGE_FAILED,
+                };
+                session.set_password_error(message.into());
+                return;
+            }
+        };
+        let used = self
+            .state
+            .borrow_mut()
+            .vault
+            .as_mut()
+            .is_some_and(|vault| vault.use_slot(slot));
+        if !used {
+            return;
+        }
+        session.set_password_done(session.get_password_done() + 1);
+        if self.persist() {
+            self.toast(if only_protection {
+                text::PROTECTION_CHANGED
+            } else {
+                text::PASSWORD_CHANGED
+            });
+        }
+    }
+
+    /// Writes a backup over the vault file. The current file goes to the backup folder first.
+    /// The vault then locks: the backup can have another master password.
+    fn restore_backup(&self, index: i32) {
+        let (path, backup) = {
+            let state = self.state.borrow();
+            let backup = usize::try_from(index)
+                .ok()
+                .and_then(|index| state.backups.get(index))
+                .map(|backup| backup.path.clone());
+            (state.path.clone(), backup)
+        };
+        let (Some(path), Some(backup)) = (path, backup) else {
+            return;
+        };
+        // Sepal saves a change that is only in memory before the restore, so the backup folder
+        // keeps it. After the restore, the lock must not save the vault again.
+        if self.state.borrow().save_retry.is_some() {
+            self.persist();
+        }
+        let result = store::read(&backup)
+            .and_then(|bytes| store::save(&path, &bytes))
+            .map_err(|error| error.to_string());
+        match result {
+            Ok(()) => {
+                self.state.borrow_mut().save_retry = None;
+                self.lock();
+                if let Some(app) = self.app() {
+                    app.global::<Session>()
+                        .set_unlock_note(text::RESTORED.into());
+                }
+            }
+            Err(_) => self.show_error(text::RESTORE_FAILED),
+        }
+    }
+
+    /// Shows the item in the list and selects it. The filter and the search go back to all items.
+    fn open_item(&self, id: ItemId) {
+        {
+            let mut state = self.state.borrow_mut();
+            state.filter = Some(Filter::All);
+            state.query.clear();
+        }
+        if let Some(app) = self.app() {
+            app.global::<Session>().set_query(SharedString::new());
+        }
+        self.refresh_list();
+        self.select(Some(id));
+    }
+
+    fn tick(&self) {
+        self.show_caps();
+        let (lock_after, open, toast_over, otp_shown) = {
+            let mut state = self.state.borrow_mut();
+            // The clipboard keeps a value for a minimum of 5 seconds: time for one paste.
+            let keep = Duration::from_secs(u64::from(state.settings.clipboard_seconds.max(5)));
+            state.clipboard.tick(keep);
+            let toast_over = state
+                .toast_until
+                .is_some_and(|until| std::time::Instant::now() >= until);
+            if toast_over {
+                state.toast_until = None;
+            }
+            let otp_shown = state
+                .selected_item()
+                .is_some_and(|item| !item.otp.trim().is_empty());
+            (
+                u64::from(state.settings.lock_minutes) * 60,
+                state.vault.is_some(),
+                toast_over,
+                otp_shown,
+            )
+        };
+        if toast_over && let Some(app) = self.app() {
+            app.global::<Session>().set_toast(SharedString::new());
+        }
+        if !open {
+            return;
+        }
+        let retry = self
+            .state
+            .borrow()
+            .save_retry
+            .is_some_and(|at| std::time::Instant::now() >= at);
+        if retry {
+            self.persist();
+        }
+        let idle = lock_after > 0
+            && crate::os::session::idle_seconds().is_some_and(|idle| idle >= lock_after);
+        if idle || crate::os::session::session_locked() {
+            self.lock();
+            return;
+        }
+        if otp_shown {
+            self.refresh_otp();
+        }
+        self.refresh_code_rows(None);
+    }
+
+    fn shutdown(&self) {
+        self.timer.stop();
+        self.lock();
+        self.save_settings();
+    }
+}
+
+pub(crate) fn connect(app: &AppWindow, settings: Settings) {
+    app.global::<Theme>().set_key_hints(settings.key_hints);
+    let session = app.global::<Session>();
+    session.set_version(env!("CARGO_PKG_VERSION").into());
+    let saved = &settings.generator;
+    session.set_gen(GenOptions {
+        length: i32::try_from(saved.length).unwrap_or(20),
+        lowercase: saved.lowercase,
+        uppercase: saved.uppercase,
+        digits: saved.digits,
+        symbols: saved.symbols,
+        avoid_similar: saved.avoid_similar,
+    });
+    let controller = Rc::new(Controller {
+        app: app.as_weak(),
+        state: RefCell::new(State {
+            path: settings.vault.clone(),
+            settings,
+            ..State::default()
+        }),
+        items: Rc::new(VecModel::default()),
+        sections: Rc::new(VecModel::default()),
+        tags: Rc::new(VecModel::default()),
+        detail_tags: Rc::new(VecModel::default()),
+        detail_fields: Rc::new(VecModel::default()),
+        draft_fields: Rc::new(VecModel::default()),
+        palette_rows: Rc::new(VecModel::default()),
+        timer: Timer::default(),
+    });
+    session.set_items(ModelRc::from(controller.items.clone()));
+    session.set_sections(ModelRc::from(controller.sections.clone()));
+    session.set_tags(ModelRc::from(controller.tags.clone()));
+    session.set_palette_rows(ModelRc::from(controller.palette_rows.clone()));
+    session.set_detail_fields(ModelRc::from(controller.detail_fields.clone()));
+    session.set_draft_fields(ModelRc::from(controller.draft_fields.clone()));
+    CONTROLLER.with_borrow_mut(|slot| *slot = Some(controller.clone()));
+
+    session.on_unlock(|password| with(|c| c.unlock(&password)));
+    session.on_browse_open(|| with(Controller::browse_open));
+    session.on_show_create(|| {
+        with(|c| {
+            if let Some(app) = c.app() {
+                let session = app.global::<Session>();
+                session.set_create_error(SharedString::new());
+                if session.get_create_path().is_empty() {
+                    session.set_create_path(default_vault_path().into());
+                }
+                session.set_screen(Screen::Create);
+            }
+        });
+    });
+    session.on_cancel_create(|| with(Controller::show_start_screen));
+    let clip = app.global::<TextClip>();
+    clip.on_copy(|value, anchor, cursor| {
+        with(|c| {
+            c.copy_selection(&value, anchor, cursor);
+        });
+    });
+    clip.on_cut(|value, anchor, cursor| {
+        let mut rest = value.clone();
+        with(|c| {
+            if let Some(cut) = c.cut_selection(&value, anchor, cursor) {
+                rest = cut.into();
+            }
+        });
+        rest
+    });
+    session.on_browse_create(|| with(Controller::browse_create));
+    session.on_create(|password, confirm| with(|c| c.create(&password, &confirm)));
+    session.on_restore_from_backup(|| with(Controller::restore_from_backup));
+    session.on_show_backups(|| with(Controller::show_backups));
+    session.on_set_filter(|id| {
+        with(|c| {
+            c.state.borrow_mut().filter = Some(Filter::from_id(&id));
+            c.refresh_list();
+            c.refresh_detail();
+        });
+    });
+    session.on_search(|query| {
+        with(|c| {
+            c.state.borrow_mut().query = query.to_string();
+            c.refresh_list();
+            c.refresh_detail();
+        });
+    });
+    session.on_select(|id| with(|c| c.select(ItemId::from_hex(&id))));
+    session.on_move_selection(|delta| with(|c| c.move_selection(delta)));
+    session.on_copy(|field| with(|c| c.copy(&field)));
+    session.on_toggle_code(|id| with(|c| c.toggle_code(&id)));
+    session.on_copy_code(|id| with(|c| c.copy_code(&id)));
+    session.on_reveal(|show| with(|c| c.reveal(show)));
+    session.on_toggle_favorite(|| with(Controller::toggle_favorite));
+    session.on_lock(|| with(Controller::lock));
+    session.on_dismiss_report(|| {
+        with(|c| {
+            if let Some(app) = c.app() {
+                let session = app.global::<Session>();
+                session.set_report(SharedString::new());
+                session.set_report_backups(false);
+            }
+        });
+    });
+    session.on_new_item(|| with(Controller::new_item));
+    session.on_edit_item(|| with(Controller::edit_item));
+    session.on_delete_item(|| with(Controller::delete_item));
+    session.on_save_draft(|draft| with(|c| c.save_draft(&draft)));
+    session.on_cancel_form(|| {
+        with(|c| {
+            if let Some(app) = c.app() {
+                let session = app.global::<Session>();
+                session.set_editing(false);
+                session.set_form_error(SharedString::new());
+                session.set_generator_open(false);
+                session.set_generated(SharedString::new());
+                session.set_draft(Draft::default());
+            }
+            c.draft_fields.set_vec(Vec::new());
+        });
+    });
+    session.on_add_field(|| with(Controller::add_field));
+    session.on_remove_field(|index| with(|c| c.remove_field(index)));
+    session.on_edit_field(|index, row| with(|c| c.edit_field(index, row)));
+    session.on_copy_field(|index| with(|c| c.copy_field(index)));
+    session.on_reveal_field(|index, show| with(|c| c.reveal_field(index, show)));
+    session.on_generate(|choice| with(|c| c.generate(&choice)));
+    session.on_check_caps(|| with(Controller::check_caps));
+    session.on_palette_search(|query| with(|c| c.palette_search(&query)));
+    session.on_palette_run(|index| with(|c| c.palette_run(index)));
+    session.on_import(|| with(Controller::import));
+    session.on_import_keepass(|password| with(|c| c.import_keepass(&password)));
+    session.on_close_keepass(|| with(Controller::close_keepass));
+    session.on_open_settings(|| with(Controller::open_settings));
+    session.on_set_scheme(|id| with(|c| c.set_scheme(&id)));
+    session.on_set_lock_minutes(|minutes| with(|c| c.set_lock_minutes(minutes)));
+    session.on_set_clipboard_seconds(|seconds| with(|c| c.set_clipboard_seconds(seconds)));
+    session.on_set_key_hints(|on| with(|c| c.set_key_hints(on)));
+    session.on_change_password(|current, new, repeat| {
+        with(|c| c.change_password(&current, &new, &repeat));
+    });
+    session.on_restore_backup(|index| with(|c| c.restore_backup(index)));
+    session.on_export(|| with(Controller::export));
+
+    connect_window(app);
+
+    controller
+        .timer
+        .start(TimerMode::Repeated, Duration::from_secs(1), || {
+            with(Controller::tick);
+        });
+    controller.show_start_screen();
+}
+
+fn resize_direction(direction: &str) -> Option<slint::winit_030::winit::window::ResizeDirection> {
+    use slint::winit_030::winit::window::ResizeDirection;
+    Some(match direction {
+        "n" => ResizeDirection::North,
+        "s" => ResizeDirection::South,
+        "e" => ResizeDirection::East,
+        "w" => ResizeDirection::West,
+        "ne" => ResizeDirection::NorthEast,
+        "nw" => ResizeDirection::NorthWest,
+        "se" => ResizeDirection::SouthEast,
+        "sw" => ResizeDirection::SouthWest,
+        _ => return None,
+    })
+}
+
+fn connect_window(app: &AppWindow) {
+    let frame = app.global::<WindowCtl>();
+    let weak = app.as_weak();
+    frame.on_resize(move |direction| {
+        let Some(direction) = resize_direction(&direction) else {
+            return;
+        };
+        if let Some(app) = weak.upgrade() {
+            app.window()
+                // A failed resize leaves the window as it is. The user can drag again.
+                .with_winit_window(|window| drop(window.drag_resize_window(direction)));
+        }
+    });
+    // After each resize, the handler reads the maximized state. Windows also maximizes and restores
+    // the window by a snap to a screen edge and by Win+Up and Win+Down. On a layout without Latin
+    // letters, the handler sends the Latin letter of a key with Ctrl. Thus the shortcuts and the
+    // copy and paste of the text fields work on each layout.
+    let weak = app.as_weak();
+    let modifiers = std::cell::Cell::new(ModifiersState::empty());
+    app.window().on_winit_window_event(move |window, event| {
+        match event {
+            WinitEvent::Resized(_) => {
+                if let Some(app) = weak.upgrade() {
+                    let maximized = app.window().is_maximized();
+                    app.global::<WindowCtl>().set_maximized(maximized);
+                }
+            }
+            WinitEvent::ModifiersChanged(changed) => modifiers.set(changed.state()),
+            WinitEvent::KeyboardInput {
+                event,
+                is_synthetic: false,
+                ..
+            } => {
+                let held = modifiers.get();
+                if held.control_key()
+                    && !held.alt_key()
+                    && let Some(letter) =
+                        crate::shortcut::latin_letter(&event.logical_key, event.physical_key)
+                {
+                    let letter = if held.shift_key() {
+                        letter.to_ascii_uppercase()
+                    } else {
+                        letter
+                    };
+                    let text = SharedString::from(letter.encode_utf8(&mut [0; 4]) as &str);
+                    window.dispatch_event(match (event.state, event.repeat) {
+                        (ElementState::Pressed, false) => SlintEvent::KeyPressed { text },
+                        (ElementState::Pressed, true) => SlintEvent::KeyPressRepeated { text },
+                        (ElementState::Released, _) => SlintEvent::KeyReleased { text },
+                    });
+                    return slint::winit_030::EventResult::PreventDefault;
+                }
+            }
+            _ => {}
+        }
+        slint::winit_030::EventResult::Propagate
+    });
+    let weak = app.as_weak();
+    frame.on_drag(move || {
+        if let Some(app) = weak.upgrade() {
+            app.window()
+                // A failed move leaves the window in its place. The user can drag again.
+                .with_winit_window(|window| drop(window.drag_window()));
+        }
+    });
+    let weak = app.as_weak();
+    frame.on_minimize(move || {
+        if let Some(app) = weak.upgrade() {
+            app.window().set_minimized(true);
+        }
+    });
+    let weak = app.as_weak();
+    frame.on_toggle_maximize(move || {
+        if let Some(app) = weak.upgrade() {
+            let window = app.window();
+            let maximized = !window.is_maximized();
+            window.set_maximized(maximized);
+            app.global::<WindowCtl>().set_maximized(maximized);
+        }
+    });
+    frame.on_close(|| {
+        // The result of a second request is an error, and it has no effect.
+        let _ = slint::quit_event_loop();
+    });
+    app.window().on_close_requested(|| {
+        // The result of a second request is an error, and it has no effect.
+        let _ = slint::quit_event_loop();
+        slint::CloseRequestResponse::HideWindow
+    });
+}
+
+/// Imports a file as the import action does, without the file dialog. For a KeePass file, the
+/// password comes from `SEPAL_DEMO_KEEPASS` if it is set.
+#[cfg(feature = "demo")]
+pub(crate) fn demo_import(path: &Path) {
+    let data = match std::fs::read(path) {
+        Ok(data) => data,
+        Err(error) => {
+            with(|c| c.show_error(&error.to_string()));
+            return;
+        }
+    };
+    if transfer::is_keepass(&data) {
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        with(|c| c.ask_keepass(&name, data));
+        if let Ok(password) = std::env::var("SEPAL_DEMO_KEEPASS") {
+            with(|c| c.import_keepass(&password));
+        }
+        return;
+    }
+    let result = transfer::parse(&data).map_err(|error| error.to_string());
+    with(|c| c.finish_import(result));
+}
+
+#[cfg(feature = "demo")]
+pub(crate) fn demo_export(path: &Path) {
+    with(|c| c.write_export(path));
+}
+
+#[cfg(feature = "demo")]
+pub(crate) fn demo_open(path: PathBuf, password: Option<&str>) {
+    with(|c| {
+        c.use_vault_file(path);
+        if let Some(password) = password {
+            c.unlock(password);
+        }
+    });
+}
+
+/// A sample item of the demo: title, user name, website, one-time code, tags, favorite and notes.
+#[cfg(feature = "demo")]
+type Sample = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static [&'static str],
+    bool,
+    &'static str,
+);
+
+/// Opens a vault with sample items. With `file`, the demo saves the vault to that file. Without it,
+/// the vault stays in memory.
+#[cfg(feature = "demo")]
+pub(crate) fn demo(file: Option<PathBuf>) {
+    with(|c| {
+        let Ok(mut vault) = Vault::create("Demo", b"demo password", KdfParams::DEFAULT) else {
+            return;
+        };
+        let samples: [Sample; 8] = [
+            (
+                "Mail",
+                "anna@example.com",
+                "https://mail.example.com",
+                "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+                &["work", "mail"],
+                true,
+                "",
+            ),
+            (
+                "Bank",
+                "anna.k",
+                "https://bank.example.com/login",
+                "",
+                &["finance"],
+                true,
+                "Card PIN is in the safe.",
+            ),
+            (
+                "GitHub",
+                "anna-dev",
+                "https://github.com",
+                "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+                &["work", "code"],
+                false,
+                "",
+            ),
+            (
+                "Router",
+                "admin",
+                "http://192.168.1.1",
+                "",
+                &["home"],
+                false,
+                "Model AX-3000. Reset button on the back.",
+            ),
+            (
+                "Steam",
+                "anna_plays",
+                "https://store.steampowered.com",
+                "",
+                &[],
+                false,
+                "",
+            ),
+            ("Work VPN", "a.kovaleva", "", "", &["work"], false, ""),
+            (
+                "Wi-Fi at home",
+                "",
+                "",
+                "",
+                &["home"],
+                false,
+                "Network: Lighthouse-5G",
+            ),
+            (
+                "Cloud storage",
+                "anna@example.com",
+                "https://cloud.example.com",
+                "",
+                &[],
+                false,
+                "",
+            ),
+        ];
+        for (title, username, url, otp, tags, favorite, notes) in samples {
+            let mut item = Item::default();
+            title.clone_into(&mut item.title);
+            username.clone_into(&mut item.username);
+            url.clone_into(&mut item.url);
+            otp.clone_into(&mut item.otp);
+            notes.clone_into(&mut item.notes);
+            item.tags = tags.iter().map(|tag| (*tag).to_owned()).collect();
+            item.favorite = favorite;
+            item.password = generator::generate(&Options::default())
+                .map_or_else(|_| String::new(), |password| password.to_string());
+            if title == "GitHub" {
+                for (name, value, hidden) in [
+                    (
+                        "Recovery codes",
+                        "a1b2c-3d4e5
+6f7g8-9h0i1
+j2k3l-4m5n6",
+                        true,
+                    ),
+                    ("Account name", "anna-dev", false),
+                ] {
+                    let mut field = CustomField::default();
+                    name.clone_into(&mut field.name);
+                    value.clone_into(&mut field.value);
+                    field.hidden = hidden;
+                    item.fields.push(field);
+                }
+            }
+            // The demo has no use for an item that the vault refuses.
+            let _ = vault.add(item);
+        }
+        {
+            let mut state = c.state.borrow_mut();
+            state.vault = Some(vault);
+            state.path = file;
+        }
+        c.persist();
+        if let Some(app) = c.app() {
+            app.global::<Session>().set_vault_name("Demo".into());
+        }
+        c.enter_vault();
+    });
+}
+
+/// Clears the secrets and saves the settings. `main` calls it after the event loop ends.
+pub(crate) fn shutdown() {
+    with(Controller::shutdown);
+    CONTROLLER.with_borrow_mut(|slot| *slot = None);
+}
+
+/// Returns the Win32 handle of the window, or 0 if the window has no handle.
+pub(crate) fn window_handle(app: &AppWindow) -> isize {
+    owner(app)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selection_gives_the_range_between_the_two_ends() {
+        assert_eq!(selection("abcdef", 4, 1), Some(1..4));
+        assert_eq!(selection("abcdef", 1, 4), Some(1..4));
+        assert_eq!(selection("abc", 2, 2), None);
+        assert_eq!(selection("abc", -1, 2), None);
+        assert_eq!(selection("abc", 1, 9), None);
+        // "é" has two bytes. An offset inside a character gives `None`.
+        assert_eq!(selection("aéb", 0, 2), None);
+        assert_eq!(selection("aéb", 0, 3), Some(0..3));
+    }
+
+    #[test]
+    fn split_selection_gives_the_selection_and_the_rest() {
+        assert_eq!(split_selection("aéb", 3, 1), Some(("é", "ab".to_owned())));
+        assert_eq!(split_selection("abc", 0, 3), Some(("abc", String::new())));
+        assert_eq!(split_selection("abc", 1, 1), None);
+    }
+
+    #[test]
+    fn free_vault_path_skips_the_names_that_exist() {
+        let folder = std::env::temp_dir().join(format!("sepal-free-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        assert_eq!(free_vault_path(&folder), Some(folder.join("Vault.sepal")));
+        std::fs::write(folder.join("Vault.sepal"), b"x").unwrap();
+        assert_eq!(free_vault_path(&folder), Some(folder.join("Vault 2.sepal")));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn report_note_names_the_lost_items() {
+        assert_eq!(report_note(&DamageReport::default(), true), None);
+        let restored = DamageReport {
+            damaged_shards: 3,
+            restored_shards: 3,
+            ..DamageReport::default()
+        };
+        assert_eq!(
+            report_note(&restored, true),
+            Some((text::REPAIRED.to_owned(), false))
+        );
+        let lost = DamageReport {
+            lost_stripes: 1,
+            missing_items: 2,
+            ..DamageReport::default()
+        };
+        let (note, loss) = report_note(&lost, true).unwrap();
+        assert!(loss);
+        assert!(note.contains("2 items are lost"), "{note}");
+        assert!(note.ends_with("Restore a backup."), "{note}");
+        let (note, _) = report_note(&lost, false).unwrap();
+        assert!(!note.contains("backup"), "{note}");
+    }
+}

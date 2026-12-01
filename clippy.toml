@@ -1,0 +1,5 @@
+disallowed-methods = [
+    { path = "std::process::Command::new", reason = "Sepal must not start other programs" },
+]
+
+cognitive-complexity-threshold = 30

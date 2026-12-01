@@ -1,0 +1,10 @@
+Sepal contains the following third-party software. Each section names a license and the crates
+that use it.
+{{#each licenses}}
+
+================================================================================
+{{{name}}}
+Used by: {{#each used_by}}{{crate.name}} {{crate.version}}{{#unless @last}}, {{/unless}}{{/each}}
+
+{{{text}}}
+{{/each}}

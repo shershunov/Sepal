@@ -1,0 +1,56 @@
+[package]
+name = "sepal"
+description = "Sepal: a password manager for Windows"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# A sample vault for screenshots and UI checks. Release builds do not include it.
+demo = []
+
+[dependencies]
+# The default features add image support. Sepal copies only text.
+arboard = { version = "3.7.0", default-features = false }
+csv = "1.4.0"
+sepal-core.workspace = true
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+thiserror.workspace = true
+# winit with the software renderer. The winit window hook gives the frameless window its shadow.
+slint = { version = "1.19.1", default-features = false, features = [
+    "std",
+    "compat-1-2",
+    "backend-winit",
+    "renderer-software",
+    "accessibility",
+    "unstable-winit-030",
+] }
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_System_Com",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_SystemInformation",
+    "Win32_System_Time",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+zeroize.workspace = true
+# Pinned to a release that is at least two weeks old: 0.17.1 to 0.18.5 came out on 2026-11-30.
+# Remove the pin after 2026-12-14.
+keepass = { version = "=0.17.0", default-features = false }
+
+[dev-dependencies]
+# The tests write real KeePass files. Keep the same pin as above.
+keepass = { version = "=0.17.0", default-features = false, features = ["save_kdbx4"] }
+
+[build-dependencies]
+slint-build = "1.19.1"
+
+[lints]
+workspace = true

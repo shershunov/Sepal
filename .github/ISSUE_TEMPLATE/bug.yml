@@ -1,0 +1,42 @@
+name: Fault
+description: Report a fault of Sepal.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        Do not attach a vault file, an export, or a screenshot with real data.
+        For a vulnerability, use the Security tab of the repository.
+  - type: input
+    id: version
+    attributes:
+      label: Version of Sepal
+      description: The settings show the version in the About section.
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Version of Windows
+      placeholder: "Windows 11 24H2"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps
+      description: The steps that show the fault.
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Result and expected result
+      description: What Sepal did, and what you expected.
+    validations:
+      required: true

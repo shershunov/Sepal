@@ -1,0 +1,12 @@
+/target/
+__pycache__/
+
+/.idea/
+/.vscode/
+
+/.env
+
+/.private-terms
+
+*.sepal
+*.sepal.backups/

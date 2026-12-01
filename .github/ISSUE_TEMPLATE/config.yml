@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a vulnerability
+    url: https://github.com/shershunov/Sepal/security/advisories/new
+    about: Send a vulnerability to the maintainer in private.

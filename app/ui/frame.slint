@@ -1,0 +1,201 @@
+import { Motion, Theme } from "theme.slint";
+import { TipAnchor } from "widgets.slint";
+import { Icons } from "icons.slint";
+import { FocusRing, Icon, KeyFocus } from "widgets.slint";
+import { WindowCtl } from "globals.slint";
+
+export global FrameText {
+    out property <string> minimize: "Minimize";
+    out property <string> maximize: "Maximize";
+    out property <string> restore: "Restore";
+    out property <string> close: "Close";
+}
+
+component ControlButton inherits Rectangle {
+    in property <string> d;
+    in property <bool> danger;
+    in property <string> label;
+    callback clicked();
+    property <bool> hover: area.has-hover;
+    width: 32px;
+    height: 32px;
+    border-radius: 11px;
+    background: !hover ? transparent : danger ? Theme.p.danger : Theme.p.bg-surface-alt;
+    animate background { duration: Theme.fast; easing: Motion.ease-out; }
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => {
+        root.clicked();
+    }
+    focus := KeyFocus {
+        activated => {
+            root.clicked();
+        }
+    }
+    area := TouchArea {
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                focus.take();
+            }
+        }
+        clicked => {
+            tip.hide();
+            root.clicked();
+        }
+    }
+    tip := TipAnchor {
+        text: root.label;
+        hovered: area.has-hover;
+    }
+    Icon {
+        width: 15px;
+        height: 15px;
+        d: root.d;
+        ink: !root.hover ? Theme.p.text-muted : root.danger ? Theme.p.chrome-bg : Theme.p.text-primary;
+    }
+    if focus.ring: FocusRing {
+        inner-width: root.width;
+        inner-height: root.height;
+        radius: root.border-radius;
+    }
+}
+
+export component WindowControls inherits HorizontalLayout {
+    spacing: 2px;
+    alignment: end;
+    horizontal-stretch: 0;
+    VerticalLayout {
+        alignment: center;
+        ControlButton {
+            d: Icons.minus;
+            label: FrameText.minimize;
+            clicked => {
+                WindowCtl.minimize();
+            }
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        ControlButton {
+            d: Icons.square;
+            label: WindowCtl.maximized ? FrameText.restore : FrameText.maximize;
+            clicked => {
+                WindowCtl.toggle-maximize();
+            }
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        ControlButton {
+            d: Icons.x;
+            danger: true;
+            label: FrameText.close;
+            clicked => {
+                WindowCtl.close();
+            }
+        }
+    }
+}
+
+// A double click maximizes or restores the window.
+export component DragArea inherits TouchArea {
+    pointer-event(event) => {
+        if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+            WindowCtl.drag();
+        }
+    }
+    double-clicked => {
+        WindowCtl.toggle-maximize();
+    }
+}
+
+// A press starts the system resize from this edge or corner.
+component ResizeEdge inherits TouchArea {
+    in property <string> direction;
+    pointer-event(event) => {
+        if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+            WindowCtl.resize(root.direction);
+        }
+    }
+}
+
+// The resize areas of a window without the frame of the system: 6 px at each edge and 14 px at
+// each corner.
+export component ResizeFrame inherits Rectangle {
+    property <length> edge: 6px;
+    property <length> corner: 14px;
+    ResizeEdge {
+        direction: "n";
+        x: root.corner;
+        y: 0;
+        width: root.width - 2 * root.corner;
+        height: root.edge;
+        mouse-cursor: ns-resize;
+    }
+    ResizeEdge {
+        direction: "s";
+        x: root.corner;
+        y: root.height - root.edge;
+        width: root.width - 2 * root.corner;
+        height: root.edge;
+        mouse-cursor: ns-resize;
+    }
+    ResizeEdge {
+        direction: "w";
+        x: 0;
+        y: root.corner;
+        width: root.edge;
+        height: root.height - 2 * root.corner;
+        mouse-cursor: ew-resize;
+    }
+    ResizeEdge {
+        direction: "e";
+        x: root.width - root.edge;
+        y: root.corner;
+        width: root.edge;
+        height: root.height - 2 * root.corner;
+        mouse-cursor: ew-resize;
+    }
+    ResizeEdge {
+        direction: "nw";
+        x: 0;
+        y: 0;
+        width: root.corner;
+        height: root.corner;
+        mouse-cursor: nwse-resize;
+    }
+    ResizeEdge {
+        direction: "se";
+        x: root.width - root.corner;
+        y: root.height - root.corner;
+        width: root.corner;
+        height: root.corner;
+        mouse-cursor: nwse-resize;
+    }
+    ResizeEdge {
+        direction: "ne";
+        x: root.width - root.corner;
+        y: 0;
+        width: root.corner;
+        height: root.corner;
+        mouse-cursor: nesw-resize;
+    }
+    ResizeEdge {
+        direction: "sw";
+        x: 0;
+        y: root.height - root.corner;
+        width: root.corner;
+        height: root.corner;
+        mouse-cursor: nesw-resize;
+    }
+}
+
+export component TitleBar inherits Rectangle {
+    height: Theme.title-height;
+    DragArea { }
+    HorizontalLayout {
+        padding-right: 12px;
+        alignment: end;
+        WindowControls { }
+    }
+}

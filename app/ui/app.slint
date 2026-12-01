@@ -1,0 +1,215 @@
+import { Motion, Palette, Theme } from "theme.slint";
+import { BackupRow, Choice, Detail, Draft, FieldRow, GenOptions, ItemRow, PaletteRow, SchemeRow, Screen, Session, SideEntry, WindowCtl } from "globals.slint";
+import { ResizeFrame, TitleBar } from "frame.slint";
+import { CreateView, UnlockView, WelcomeView } from "unlock.slint";
+import { DeleteDialog, ExportDialog, KeePassDialog, Sidebar, WorkArea } from "vault.slint";
+import { PaletteDialog } from "palette.slint";
+import { RestoreDialog } from "settings.slint";
+import { Palette as LibraryPalette } from "std-widgets.slint";
+import { TextClip, Tip, TooltipLayer } from "widgets.slint";
+
+export { BackupRow, Choice, Detail, Draft, FieldRow, GenOptions, ItemRow, Palette, PaletteRow, SchemeRow, Screen, Session, SideEntry, TextClip, Theme, WindowCtl }
+
+export component AppWindow inherits Window {
+    title: "Sepal";
+    no-frame: true;
+    min-width: 380px;
+    min-height: 480px;
+    preferred-width: 1100px;
+    preferred-height: 720px;
+    background: Theme.p.chrome-bg;
+    default-font-family: Theme.ui-font;
+    default-font-size: Theme.text-base;
+
+    // Below 860 px the sidebar hides. Below 640 px the details replace the list.
+    changed width => {
+        Theme.narrow = self.width < 860px;
+        Theme.compact = self.width < 640px;
+    }
+    init => {
+        // The widgets of the Slint library, such as AboutSlint, follow this scheme. Each scheme
+        // of Sepal is dark.
+        LibraryPalette.color-scheme = ColorScheme.dark;
+        Theme.narrow = self.width < 860px;
+        Theme.compact = self.width < 640px;
+    }
+
+    // A change of the view can remove the button under the pointer. Its tooltip goes with it.
+    property <string> view-item: Session.selected;
+    property <int> view-flags: (Session.editing ? 1 : 0) + (Session.settings-open ? 2 : 0) + (Session.palette-open ? 4 : 0) + (Session.confirm-delete ? 8 : 0) + (Session.confirm-export ? 16 : 0) + (Session.keepass-open ? 32 : 0) + (Session.generator-open ? 64 : 0) + (Session.confirm-restore >= 0 ? 128 : 0);
+    changed view-item => {
+        Tip.text = "";
+    }
+    changed view-flags => {
+        Tip.text = "";
+    }
+
+    property <Screen> screen: Session.screen;
+    changed screen => {
+        Tip.text = "";
+        if self.screen == Screen.vault {
+            keys.focus();
+        }
+    }
+
+    // Returns true if the key text is the Latin letter in lowercase or in uppercase. On a layout
+    // without Latin letters, the Rust code sends the Latin letter of a key with Ctrl.
+    function letter(text: string, latin: string) -> bool {
+        text == latin || text == latin.to-uppercase()
+    }
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if Session.screen != Screen.vault {
+                return reject;
+            }
+            if Session.keepass-open {
+                if event.text == Key.Escape && !Session.busy {
+                    Session.close-keepass();
+                    return accept;
+                }
+                return reject;
+            }
+            if Session.confirm-delete || Session.confirm-export || Session.confirm-restore >= 0 {
+                if event.text == Key.Escape {
+                    Session.confirm-delete = false;
+                    Session.confirm-export = false;
+                    Session.confirm-restore = -1;
+                    return accept;
+                }
+                return reject;
+            }
+            if Session.settings-open {
+                if event.text == Key.Escape {
+                    Session.settings-open = false;
+                    return accept;
+                }
+                if !(event.modifiers.control && (root.letter(event.text, "l") || root.letter(event.text, "k"))) {
+                    return reject;
+                }
+            }
+            if event.modifiers.control && !event.modifiers.alt {
+                if root.letter(event.text, "k") {
+                    if !Session.editing {
+                        Session.palette-query = "";
+                        Session.palette-search("");
+                        Session.palette-open = true;
+                    }
+                    return accept;
+                }
+                if root.letter(event.text, "f") {
+                    Session.search-focus += 1;
+                    return accept;
+                }
+                if root.letter(event.text, "n") {
+                    Session.new-item();
+                    return accept;
+                }
+                if root.letter(event.text, "l") {
+                    Session.lock();
+                    return accept;
+                }
+                if Session.editing {
+                    return reject;
+                }
+                if root.letter(event.text, "e") {
+                    if Session.selected != "" {
+                        Session.edit-item();
+                    }
+                    return accept;
+                }
+                if root.letter(event.text, "c") {
+                    Session.copy("password");
+                    return accept;
+                }
+                if root.letter(event.text, "b") {
+                    Session.copy("username");
+                    return accept;
+                }
+                if root.letter(event.text, "t") {
+                    Session.copy("otp");
+                    return accept;
+                }
+                return reject;
+            }
+            if Session.editing {
+                return reject;
+            }
+            if event.text == Key.UpArrow || event.text == Key.DownArrow {
+                Session.move-selection(event.text == Key.UpArrow ? -1 : 1);
+                return accept;
+            }
+            if event.text == Key.Delete && Session.selected != "" {
+                Session.confirm-delete = true;
+                return accept;
+            }
+            if event.text == Key.Return && Session.selected != "" {
+                Session.edit-item();
+                return accept;
+            }
+            if event.text == Key.Escape && Session.selected != "" {
+                Session.select("");
+                return accept;
+            }
+            reject
+        }
+
+        if Session.screen != Screen.vault: Rectangle {
+            if Session.screen == Screen.welcome: WelcomeView { }
+            if Session.screen == Screen.unlock: UnlockView { }
+            if Session.screen == Screen.create: CreateView { }
+            TitleBar {
+                y: 0;
+                height: Theme.title-height;
+            }
+        }
+
+        if Session.screen == Screen.vault: HorizontalLayout {
+            padding-top: 8px;
+            padding-right: 8px;
+            padding-bottom: 8px;
+            padding-left: Theme.narrow ? 8px : 0px;
+            if !Theme.narrow: Sidebar { }
+            WorkArea { }
+        }
+
+        if Session.screen == Screen.vault && Session.confirm-delete: DeleteDialog { }
+        if Session.screen == Screen.vault && Session.palette-open: PaletteDialog { }
+        if Session.screen == Screen.vault && Session.confirm-export: ExportDialog { }
+        if Session.screen == Screen.vault && Session.keepass-open: KeePassDialog { }
+        if Session.screen == Screen.vault && Session.confirm-restore >= 0: RestoreDialog { }
+    }
+
+    // The resize areas are above the content, so the edges of each screen resize the window.
+    if !WindowCtl.maximized: ResizeFrame { }
+
+    if Session.toast != "": Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: parent.height - self.height - 24px;
+        // A long name in the text stays inside the window.
+        width: min(toast-text.preferred-width + 32px, parent.width - 32px);
+        height: 40px;
+        border-radius: 20px;
+        background: Theme.p.bg-raised;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-blur: 24px;
+        drop-shadow-color: #00000080;
+        toast-text := Text {
+            text: Session.toast;
+            font-family: Theme.ui-font;
+            font-size: Theme.text-sm;
+            color: Theme.p.text-primary;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    // The last child: the tooltip lies above the views, the dialogs and the toast.
+    TooltipLayer {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }
+}

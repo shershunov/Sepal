@@ -1,0 +1,264 @@
+export enum Screen { welcome, unlock, create, vault }
+
+// A row of the item list. A narrow row shows the subtitle below the title. A wide row shows the
+// user name, the host of the website and the tags in columns.
+export struct ItemRow {
+    id: string,
+    title: string,
+    subtitle: string,
+    username: string,
+    host: string,
+    tags: string,
+    letter: string,
+    favorite: bool,
+    has-otp: bool,
+    // The one-time code shows in the list only after a click on it.
+    code-shown: bool,
+    code: string,
+    code-remaining: int,
+}
+
+// An entry of the sidebar: a section or a tag. The ID of a tag starts with "tag:".
+export struct SideEntry {
+    id: string,
+    label: string,
+    count: int,
+}
+
+// The item in the details. The password is empty until the user shows it.
+export struct Detail {
+    id: string,
+    title: string,
+    username: string,
+    url: string,
+    notes: string,
+    has-password: bool,
+    password: string,
+    revealed: bool,
+    has-otp: bool,
+    otp-valid: bool,
+    otp-period: int,
+    tags: [string],
+    favorite: bool,
+    modified: string,
+}
+
+// An extra field of an item. The details get the value of a hidden field only after the user
+// shows it.
+export struct FieldRow {
+    name: string,
+    value: string,
+    hidden: bool,
+    revealed: bool,
+}
+
+export struct Draft {
+    id: string,
+    title: string,
+    username: string,
+    password: string,
+    url: string,
+    otp: string,
+    tags: string,
+    notes: string,
+    favorite: bool,
+}
+
+// The icon is a name that the palette maps to an icon.
+export struct PaletteRow {
+    label: string,
+    detail: string,
+    icon: string,
+    key: string,
+}
+
+export struct Choice {
+    label: string,
+    value: int,
+}
+
+export struct SchemeRow {
+    id: string,
+    name: string,
+    base: color,
+    accent: color,
+    text: color,
+}
+
+export struct BackupRow {
+    label: string,
+}
+
+export struct GenOptions {
+    length: int,
+    lowercase: bool,
+    uppercase: bool,
+    digits: bool,
+    symbols: bool,
+    avoid-similar: bool,
+}
+
+export global Session {
+    in-out property <Screen> screen: Screen.welcome;
+    in property <bool> busy;
+    in property <string> version;
+    // Caps Lock is on. A password field asks for the state at each key and at its focus.
+    in property <bool> caps-lock;
+    callback check-caps();
+
+    in property <string> vault-name;
+    in property <string> vault-folder;
+    in-out property <string> unlock-error;
+    // A neutral note of the unlock screen, for example after Sepal restored a backup.
+    in property <string> unlock-note;
+    callback unlock(string);
+    callback browse-open();
+    callback show-create();
+    callback cancel-create();
+    // Sepal cannot unlock the vault because of damage, and the vault has backups.
+    in property <bool> can-restore;
+    callback restore-from-backup();
+
+    in-out property <string> create-path;
+    in-out property <string> create-error;
+    callback browse-create();
+    callback create(string, string);
+
+    in property <[SideEntry]> sections;
+    in property <[SideEntry]> tags;
+    in property <string> filter: "all";
+    in property <string> filter-title: "All items";
+    in-out property <string> query;
+    in property <[ItemRow]> items;
+    in property <int> total;
+    in property <string> selected;
+    in property <int> selected-index: -1;
+    in property <Detail> detail;
+    // The one-time code of the selected item. The timer of the controller changes only these two
+    // values each second, so the rest of the details stays in place.
+    in property <string> otp-code;
+    in property <int> otp-remaining;
+    in property <string> report;
+    in property <bool> report-loss;
+    // The note has the action Show backups.
+    in property <bool> report-backups;
+    callback show-backups();
+    // Each increase moves the focus to the search field.
+    in-out property <int> search-focus;
+    callback set-filter(string);
+    callback search(string);
+    callback select(string);
+    callback move-selection(int);
+    callback copy(string);
+    callback reveal(bool);
+    // The list shows the section One-time codes: each row with a code has its code, hidden
+    // until a click.
+    in property <bool> codes-view;
+    callback toggle-code(string);
+    callback copy-code(string);
+    in property <[FieldRow]> detail-fields;
+    callback copy-field(int);
+    callback reveal-field(int, bool);
+    callback toggle-favorite();
+    callback lock();
+    callback dismiss-report();
+
+    in-out property <bool> editing;
+    in-out property <Draft> draft;
+    in-out property <string> form-error;
+    // The field of the form error: "title", "otp" or "fields".
+    in property <string> form-error-field;
+    in-out property <bool> confirm-delete;
+    callback new-item();
+    callback edit-item();
+    callback delete-item();
+    callback save-draft(Draft);
+    // Closes the form without a save. The draft and its password leave the window state.
+    callback cancel-form();
+    in property <[FieldRow]> draft-fields;
+    callback add-field();
+    callback remove-field(int);
+    callback edit-field(int, FieldRow);
+
+    in-out property <bool> confirm-export;
+    callback import();
+    callback export();
+    in property <bool> keepass-open;
+    in property <string> keepass-file;
+    in property <string> keepass-error;
+    callback import-keepass(string);
+    callback close-keepass();
+
+    in-out property <bool> generator-open;
+    in-out property <GenOptions> gen: {
+        length: 20,
+        lowercase: true,
+        uppercase: true,
+        digits: true,
+        symbols: true,
+        avoid-similar: false,
+    };
+    in-out property <string> generated;
+    // A note about a weak result, or an error of the options.
+    in-out property <string> generator-note;
+    in-out property <bool> generator-error;
+    callback generate(GenOptions);
+
+    in-out property <bool> palette-open;
+    in-out property <string> palette-query;
+    in property <[PaletteRow]> palette-rows;
+    in-out property <int> palette-index;
+    callback palette-search(string);
+    callback palette-run(int);
+
+    in-out property <bool> settings-open;
+    in property <[SchemeRow]> schemes;
+    in property <string> scheme: "basalt";
+    in property <[Choice]> lock-options: [
+        { label: "Off", value: 0 },
+        { label: "1", value: 1 },
+        { label: "5", value: 5 },
+        { label: "15", value: 15 },
+        { label: "30", value: 30 },
+        { label: "60", value: 60 },
+    ];
+    in property <int> lock-minutes: 5;
+    in property <[Choice]> clipboard-options: [
+        { label: "10", value: 10 },
+        { label: "20", value: 20 },
+        { label: "30", value: 30 },
+        { label: "60", value: 60 },
+    ];
+    in property <int> clipboard-seconds: 20;
+    in property <[Choice]> cost-options: [
+        { label: "Standard", value: 0 },
+        { label: "Strong", value: 1 },
+    ];
+    in-out property <int> cost;
+    in-out property <string> password-error;
+    // Increases by one after each finished change of the master password or of the cost.
+    in property <int> password-done;
+    in property <[BackupRow]> backups;
+    in-out property <int> confirm-restore: -1;
+    // The settings open and move to this section: "backups" or "about".
+    in-out property <string> settings-section;
+    callback open-settings();
+    callback set-scheme(string);
+    callback set-lock-minutes(int);
+    callback set-clipboard-seconds(int);
+    callback set-key-hints(bool);
+    callback change-password(string, string, string);
+    callback restore-backup(int);
+
+    in property <string> toast;
+}
+
+export global WindowCtl {
+    in property <bool> maximized;
+    callback drag();
+    callback minimize();
+    callback toggle-maximize();
+    callback close();
+    // Starts the resize of the window from an edge: "n", "s", "e", "w", "ne", "nw", "se" or "sw".
+    callback resize(string);
+}

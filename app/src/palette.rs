@@ -1,0 +1,221 @@
+use sepal_core::{Item, ItemId};
+
+use crate::view::{self, Filter};
+
+const MAX_ROWS: usize = 40;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Action {
+    NewItem,
+    Copy(&'static str),
+    Edit,
+    ToggleFavorite,
+    Delete,
+    Filter(Filter),
+    Import,
+    Export,
+    Settings,
+    About,
+    Lock,
+    Open(ItemId),
+}
+
+/// `icon` is a name that `PaletteIcons` in `palette.slint` maps to an icon.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Entry {
+    pub(crate) action: Action,
+    pub(crate) label: String,
+    pub(crate) detail: String,
+    pub(crate) icon: &'static str,
+    pub(crate) key: &'static str,
+}
+
+mod text {
+    pub(super) const NEW_ITEM: &str = "New item";
+    pub(super) const COPY_PASSWORD: &str = "Copy password";
+    pub(super) const COPY_USERNAME: &str = "Copy user name";
+    pub(super) const COPY_CODE: &str = "Copy one-time code";
+    pub(super) const COPY_WEBSITE: &str = "Copy website";
+    pub(super) const EDIT: &str = "Edit item";
+    pub(super) const ADD_FAVORITE: &str = "Add to favorites";
+    pub(super) const REMOVE_FAVORITE: &str = "Remove from favorites";
+    pub(super) const DELETE: &str = "Delete item";
+    pub(super) const SHOW: &str = "Show";
+    pub(super) const LOCK: &str = "Lock";
+    pub(super) const IMPORT: &str = "Import items…";
+    pub(super) const EXPORT: &str = "Export items…";
+    pub(super) const SETTINGS: &str = "Open settings";
+    pub(super) const ABOUT: &str = "About Sepal";
+    pub(super) const SHOW_TAG: &str = "Show tag";
+}
+
+fn entry(action: Action, label: impl Into<String>, icon: &'static str, key: &'static str) -> Entry {
+    Entry {
+        action,
+        label: label.into(),
+        detail: String::new(),
+        icon,
+        key,
+    }
+}
+
+/// Item actions need a selected item.
+fn actions(items: &[Item], selected: Option<&Item>) -> Vec<Entry> {
+    let mut actions = vec![entry(Action::NewItem, text::NEW_ITEM, "plus", "Ctrl+N")];
+    if let Some(item) = selected {
+        let title = item.title.as_str();
+        let mut with_title = |action, label: &str, icon, key| {
+            let mut row = entry(action, label, icon, key);
+            title.clone_into(&mut row.detail);
+            actions.push(row);
+        };
+        if !item.password.is_empty() {
+            with_title(
+                Action::Copy("password"),
+                text::COPY_PASSWORD,
+                "copy",
+                "Ctrl+C",
+            );
+        }
+        if !item.username.is_empty() {
+            with_title(
+                Action::Copy("username"),
+                text::COPY_USERNAME,
+                "user",
+                "Ctrl+B",
+            );
+        }
+        if !item.otp.trim().is_empty() {
+            with_title(Action::Copy("otp"), text::COPY_CODE, "clock", "Ctrl+T");
+        }
+        if !item.url.is_empty() {
+            with_title(Action::Copy("url"), text::COPY_WEBSITE, "link", "");
+        }
+        with_title(Action::Edit, text::EDIT, "pencil", "Ctrl+E");
+        let favorite = if item.favorite {
+            text::REMOVE_FAVORITE
+        } else {
+            text::ADD_FAVORITE
+        };
+        with_title(Action::ToggleFavorite, favorite, "star", "");
+        with_title(Action::Delete, text::DELETE, "trash", "Del");
+    }
+    let mut filters = vec![Filter::All, Filter::Favorites, Filter::Otp];
+    filters.extend(
+        view::tags(items)
+            .into_iter()
+            .map(|(tag, _)| Filter::Tag(tag)),
+    );
+    for filter in filters {
+        let icon = match filter {
+            Filter::All => "layers",
+            Filter::Favorites => "star",
+            Filter::Otp => "clock",
+            Filter::Tag(_) => "tag",
+        };
+        let label = match &filter {
+            Filter::Tag(tag) => format!("{} {tag}", text::SHOW_TAG),
+            _ => format!("{} {}", text::SHOW, filter.title().to_lowercase()),
+        };
+        actions.push(entry(Action::Filter(filter), label, icon, ""));
+    }
+    actions.push(entry(Action::Import, text::IMPORT, "import", ""));
+    if !items.is_empty() {
+        actions.push(entry(Action::Export, text::EXPORT, "export", ""));
+    }
+    actions.push(entry(Action::Settings, text::SETTINGS, "settings", ""));
+    actions.push(entry(Action::About, text::ABOUT, "info", ""));
+    actions.push(entry(Action::Lock, text::LOCK, "lock", "Ctrl+L"));
+    actions
+}
+
+fn matches(text: &str, query: &str) -> bool {
+    text.to_lowercase().contains(query)
+}
+
+/// Actions come first, then items.
+pub(crate) fn entries(items: &[Item], selected: Option<&Item>, query: &str) -> Vec<Entry> {
+    let folded = query.trim().to_lowercase();
+    let mut rows: Vec<Entry> = actions(items, selected)
+        .into_iter()
+        .filter(|row| matches(&row.label, &folded))
+        .collect();
+    if !folded.is_empty() {
+        let found = view::visible(items, &Filter::All, query);
+        for id in found {
+            let Some(item) = items.iter().find(|item| item.id == id) else {
+                continue;
+            };
+            rows.push(Entry {
+                action: Action::Open(id),
+                label: item.title.clone(),
+                detail: view::subtitle(item),
+                icon: "key-round",
+                key: "",
+            });
+        }
+    }
+    rows.truncate(MAX_ROWS);
+    rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(title: &str, username: &str, tags: &[&str]) -> Item {
+        let mut item = Item::default();
+        let hex: String = title.bytes().map(|byte| format!("{byte:02x}")).collect();
+        item.id = ItemId::from_hex(&format!("{hex:0<32}")).unwrap_or_default();
+        item.title = title.to_owned();
+        item.username = username.to_owned();
+        item.password = "secret".to_owned();
+        item.tags = tags.iter().map(|tag| (*tag).to_owned()).collect();
+        item
+    }
+
+    fn labels(rows: &[Entry]) -> Vec<&str> {
+        rows.iter().map(|row| row.label.as_str()).collect()
+    }
+
+    #[test]
+    fn without_a_selection_only_general_actions_show() {
+        let items = [item("Mail", "anna", &["work"])];
+        let rows = entries(&items, None, "");
+        assert_eq!(
+            labels(&rows),
+            [
+                "New item",
+                "Show all items",
+                "Show favorites",
+                "Show one-time codes",
+                "Show tag work",
+                "Import items…",
+                "Export items…",
+                "Open settings",
+                "About Sepal",
+                "Lock"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_selected_item_adds_its_actions() {
+        let items = [item("Mail", "anna", &[])];
+        let rows = entries(&items, items.first(), "copy");
+        assert_eq!(labels(&rows), ["Copy password", "Copy user name"]);
+        assert_eq!(rows.first().map(|row| row.detail.as_str()), Some("Mail"));
+    }
+
+    #[test]
+    fn the_text_finds_items_after_the_actions() {
+        let items = [
+            item("Mail", "anna", &[]),
+            item("Bank", "anna.k", &[]),
+            item("Chat", "bob", &[]),
+        ];
+        let rows = entries(&items, None, "ANNA");
+        assert_eq!(labels(&rows), ["Bank", "Mail"]);
+        assert!(rows.iter().all(|row| matches!(row.action, Action::Open(_))));
+    }
+}

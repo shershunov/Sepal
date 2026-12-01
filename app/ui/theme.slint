@@ -1,0 +1,87 @@
+import "fonts/Onest-Variable.ttf";
+import "fonts/OnestTnum-Variable.ttf";
+import "fonts/GeistMono-Variable.ttf";
+
+// The Rust module `theme` gives the values.
+export struct Palette {
+    chrome-bg: color,
+    bg-root: color,
+    bg-surface: color,
+    bg-surface-alt: color,
+    bg-input: color,
+    bg-popup: color,
+    bg-elevated: color,
+    bg-raised: color,
+    bg-key: color,
+    bg-hover: color,
+    text-primary: color,
+    text-secondary: color,
+    text-muted: color,
+    text-tertiary: color,
+    text-on-accent: color,
+    accent: color,
+    accent-hi: color,
+    accent-muted: color,
+    accent-ghost: color,
+    healthy: color,
+    healthy-bg: color,
+    healthy-ink: color,
+    warning: color,
+    warning-bg: color,
+    warning-ink: color,
+    danger: color,
+    danger-bg: color,
+    danger-ink: color,
+    scrollbar-thumb: color,
+    scrollbar-thumb-hover: color,
+}
+
+export global Theme {
+    in property <Palette> p;
+    in property <bool> key-hints: true;
+    // The window is narrower than 860 px: the sidebar hides.
+    in-out property <bool> narrow;
+    // The window is narrower than 640 px: the details replace the list, and the buttons show no
+    // key badges.
+    in-out property <bool> compact;
+
+    out property <string> ui-font: "Onest";
+    out property <string> num-font: "Onest Tnum";
+    out property <string> mono-font: "Geist Mono";
+
+    out property <length> text-2xs: 11px;
+    out property <length> text-code: 12px;
+    out property <length> text-xs: 12.5px;
+    out property <length> text-sm: 14px;
+    out property <length> text-base: 14.5px;
+    out property <length> text-md: 17px;
+    out property <length> text-lg: 19px;
+    out property <length> text-xl: 23px;
+    out property <length> text-2xl: 28px;
+    out property <int> weight-control: 600;
+
+    out property <length> radius-small: 8px;
+    out property <length> radius-control: 14px;
+    out property <length> radius-surface: 22px;
+    out property <length> radius-dialog: 28px;
+    out property <length> sidebar-width: 236px;
+    out property <length> list-width: 340px;
+    out property <length> title-height: 56px;
+    out property <length> control-height: 38px;
+    out property <length> form-control-height: 42px;
+    out property <length> control-padding: 16px;
+    out property <length> row-height: 46px;
+    out property <length> block-padding: 16px;
+    out property <length> tag-height: 22px;
+    out property <length> key-size: 22px;
+    out property <length> key-radius: 7px;
+    out property <float> press-scale: 0.97;
+
+    out property <duration> fast: 120ms;
+    out property <duration> normal: 160ms;
+}
+
+export global Motion {
+    out property <easing> ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+    out property <easing> ease-in-out: cubic-bezier(0.45, 0, 0.55, 1);
+}

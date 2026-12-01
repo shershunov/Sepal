@@ -1,0 +1,248 @@
+use sepal_core::{Item, ItemId};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Filter {
+    All,
+    Favorites,
+    Otp,
+    Tag(String),
+}
+
+pub(crate) const TAG_PREFIX: &str = "tag:";
+
+impl Filter {
+    pub(crate) fn from_id(id: &str) -> Self {
+        match id {
+            "favorites" => Self::Favorites,
+            "otp" => Self::Otp,
+            _ => id
+                .strip_prefix(TAG_PREFIX)
+                .map_or(Self::All, |tag| Self::Tag(tag.to_owned())),
+        }
+    }
+
+    pub(crate) fn id(&self) -> String {
+        match self {
+            Self::All => "all".to_owned(),
+            Self::Favorites => "favorites".to_owned(),
+            Self::Otp => "otp".to_owned(),
+            Self::Tag(tag) => format!("{TAG_PREFIX}{tag}"),
+        }
+    }
+
+    pub(crate) fn title(&self) -> String {
+        match self {
+            Self::All => text::ALL.to_owned(),
+            Self::Favorites => text::FAVORITES.to_owned(),
+            Self::Otp => text::OTP.to_owned(),
+            Self::Tag(tag) => tag.clone(),
+        }
+    }
+
+    fn includes(&self, item: &Item) -> bool {
+        match self {
+            Self::All => true,
+            Self::Favorites => item.favorite,
+            Self::Otp => !item.otp.trim().is_empty(),
+            Self::Tag(tag) => item.tags.iter().any(|item_tag| item_tag == tag),
+        }
+    }
+}
+
+pub(crate) mod text {
+    pub(crate) const ALL: &str = "All items";
+    pub(crate) const FAVORITES: &str = "Favorites";
+    pub(crate) const OTP: &str = "One-time codes";
+}
+
+fn contains_folded(field: &str, query: &str) -> bool {
+    field.to_lowercase().contains(query)
+}
+
+/// The search finds the query in the title, the user name, the website, the tags and the notes.
+/// The search ignores the letter case.
+fn found(item: &Item, query: &str) -> bool {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return true;
+    }
+    contains_folded(&item.title, &query)
+        || contains_folded(&item.username, &query)
+        || contains_folded(&item.url, &query)
+        || contains_folded(&item.notes, &query)
+        || item.tags.iter().any(|tag| contains_folded(tag, &query))
+}
+
+/// Returns the IDs of the items in the list, ordered by title.
+pub(crate) fn visible(items: &[Item], filter: &Filter, query: &str) -> Vec<ItemId> {
+    let mut shown: Vec<&Item> = items
+        .iter()
+        .filter(|item| filter.includes(item) && found(item, query))
+        .collect();
+    shown.sort_by_cached_key(|item| (item.title.to_lowercase(), item.id));
+    shown.into_iter().map(|item| item.id).collect()
+}
+
+pub(crate) fn sections(items: &[Item]) -> Vec<(Filter, usize)> {
+    [Filter::All, Filter::Favorites, Filter::Otp]
+        .into_iter()
+        .map(|filter| {
+            let count = items.iter().filter(|item| filter.includes(item)).count();
+            (filter, count)
+        })
+        .collect()
+}
+
+/// The tags of the vault with their counts, ordered by name.
+pub(crate) fn tags(items: &[Item]) -> Vec<(String, usize)> {
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    for tag in items.iter().flat_map(|item| &item.tags) {
+        match counts.iter_mut().find(|(name, _)| name == tag) {
+            Some((_, count)) => *count += 1,
+            None => counts.push((tag.clone(), 1)),
+        }
+    }
+    counts.sort_by_cached_key(|(name, _)| name.to_lowercase());
+    counts
+}
+
+/// Splits the tag field at commas. Each tag occurs once, and the function drops an empty tag.
+pub(crate) fn parse_tags(text: &str) -> Vec<String> {
+    let mut tags: Vec<String> = Vec::new();
+    for tag in text.split(',').map(str::trim).filter(|tag| !tag.is_empty()) {
+        if !tags.iter().any(|known| known == tag) {
+            tags.push(tag.to_owned());
+        }
+    }
+    tags
+}
+
+/// The host part of a website address, for example `mail.example.com`.
+pub(crate) fn host(url: &str) -> &str {
+    let rest = url.trim();
+    let rest = rest.split_once("://").map_or(rest, |(_, rest)| rest);
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let host = rest.get(..end).unwrap_or(rest);
+    host.rsplit_once('@').map_or(host, |(_, host)| host)
+}
+
+/// The second line of a row: the user name, or the host of the website.
+pub(crate) fn subtitle(item: &Item) -> String {
+    if item.username.is_empty() {
+        host(&item.url).to_owned()
+    } else {
+        item.username.clone()
+    }
+}
+
+/// The letter on the tile of a row.
+pub(crate) fn letter(title: &str) -> String {
+    title
+        .chars()
+        .find(|character| character.is_alphanumeric())
+        .map_or_else(String::new, |character| character.to_uppercase().collect())
+}
+
+/// Splits a code in two halves for easy reading: `123 456`.
+pub(crate) fn format_code(code: &str) -> String {
+    let middle = code.len() / 2;
+    match (code.get(..middle), code.get(middle..)) {
+        (Some(first), Some(second)) if code.len() >= 6 => format!("{first} {second}"),
+        _ => code.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(title: &str, tags: &[&str], favorite: bool) -> Item {
+        let mut item = Item::default();
+        // Each test item needs its own ID: the test finds the titles by the IDs.
+        let hex: String = title.bytes().map(|byte| format!("{byte:02x}")).collect();
+        item.id = ItemId::from_hex(&format!("{hex:0<32}")).unwrap_or_default();
+        item.title = title.to_owned();
+        item.tags = tags.iter().map(|tag| (*tag).to_owned()).collect();
+        item.favorite = favorite;
+        item
+    }
+
+    #[test]
+    fn filter_id_reverses() {
+        for filter in [
+            Filter::All,
+            Filter::Favorites,
+            Filter::Otp,
+            Filter::Tag("work".into()),
+        ] {
+            assert_eq!(Filter::from_id(&filter.id()), filter);
+        }
+    }
+
+    #[test]
+    fn visible_orders_by_title_and_applies_the_search() {
+        let items = [
+            item("mail", &["work"], false),
+            item("Bank", &[], true),
+            item("chat", &["work"], false),
+        ];
+        let titles = |ids: Vec<ItemId>| -> Vec<String> {
+            ids.iter()
+                .map(|id| {
+                    items
+                        .iter()
+                        .find(|item| item.id == *id)
+                        .map_or_else(String::new, |item| item.title.clone())
+                })
+                .collect()
+        };
+        assert_eq!(
+            titles(visible(&items, &Filter::All, "")),
+            ["Bank", "chat", "mail"]
+        );
+        assert_eq!(titles(visible(&items, &Filter::All, "  MA ")), ["mail"]);
+        assert_eq!(titles(visible(&items, &Filter::Favorites, "")), ["Bank"]);
+        assert_eq!(
+            titles(visible(&items, &Filter::Tag("work".into()), "")),
+            ["chat", "mail"]
+        );
+    }
+
+    #[test]
+    fn tags_count_each_tag() {
+        let items = [
+            item("a", &["work", "mail"], false),
+            item("b", &["Work", "work"], false),
+        ];
+        assert_eq!(
+            tags(&items),
+            [
+                ("mail".to_owned(), 1),
+                ("work".to_owned(), 2),
+                ("Work".to_owned(), 1)
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_tags_drops_empty_and_repeated_tags() {
+        assert_eq!(parse_tags(" work, ,mail,work "), ["work", "mail"]);
+    }
+
+    #[test]
+    fn host_takes_the_host_of_a_url() {
+        assert_eq!(
+            host("https://user@mail.example.com/inbox?x=1"),
+            "mail.example.com"
+        );
+        assert_eq!(host("example.com"), "example.com");
+    }
+
+    #[test]
+    fn letter_and_code_texts() {
+        assert_eq!(letter("  élan"), "É");
+        assert_eq!(letter(""), "");
+        assert_eq!(format_code("123456"), "123 456");
+        assert_eq!(format_code("12345678"), "1234 5678");
+    }
+}

@@ -1,0 +1,833 @@
+import { Motion, Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+
+export component FocusRing inherits Rectangle {
+    in property <length> inner-width;
+    in property <length> inner-height;
+    in property <length> radius;
+    in property <length> offset: 2px;
+    x: -2px - root.offset;
+    y: -2px - root.offset;
+    width: root.inner-width + 4px + 2 * root.offset;
+    height: root.inner-height + 4px + 2 * root.offset;
+    border-radius: root.radius + 2px + root.offset;
+    border-width: 2px;
+    border-color: Theme.p.accent;
+    accessible-role: none;
+}
+
+// Enter and Space run the control. The ring shows only for a focus from the keyboard.
+export component KeyFocus inherits FocusScope {
+    out property <bool> keyboard;
+    out property <bool> ring: self.has-focus && self.keyboard;
+    callback activated();
+    focus-on-click: false;
+    public function take() {
+        if self.enabled {
+            self.focus();
+        }
+    }
+    focus-gained(reason) => {
+        self.keyboard = reason == FocusReason.tab-navigation;
+    }
+    focus-lost(reason) => {
+        self.keyboard = false;
+    }
+    key-pressed(event) => {
+        if event.text == " " || event.text == Key.Return {
+            root.activated();
+            return accept;
+        }
+        reject
+    }
+}
+
+// An icon of the view box 24 x 24 with a stroke. The Path element is larger than the icon by the
+// stroke width and starts half a stroke outside it. Slint clips a stroke at the bounds of the
+// Path, so a line at the edge of the view box keeps its full width.
+export component Icon inherits Rectangle {
+    in property <string> d;
+    // The stroke width in units of the view box.
+    in property <float> sw: 2;
+    in property <brush> ink;
+    in property <brush> fill: transparent;
+    property <length> stroke: sw * self.width / 24;
+    Path {
+        x: -root.stroke / 2;
+        y: -root.stroke / 2;
+        width: root.width + root.stroke;
+        height: root.height + root.stroke;
+        commands: root.d;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: root.fill;
+        stroke: root.ink;
+        stroke-width: root.stroke;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+}
+
+// In a row, the line takes the height of the row and centers its text.
+export component Line inherits Text {
+    in property <length> line: 20px;
+    min-height: line;
+    preferred-height: line;
+    vertical-alignment: center;
+    font-family: Theme.ui-font;
+    wrap: no-wrap;
+    overflow: elide;
+}
+
+export component Key inherits Rectangle {
+    in property <string> label;
+    in property <bool> on-accent;
+    width: max(Theme.key-size, t.preferred-width + Theme.key-size * 0.54);
+    height: Theme.key-size;
+    border-radius: Theme.key-radius;
+    background: root.on-accent ? Theme.p.text-on-accent.with-alpha(0.16) : Theme.p.bg-key;
+    t := Text {
+        text: root.label;
+        font-family: Theme.mono-font;
+        font-size: 10.5px;
+        font-weight: 500;
+        color: root.on-accent ? Theme.p.text-on-accent : Theme.p.text-secondary;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// The tooltip of the button under the pointer. A button writes its text and its place in the
+// window. TooltipLayer draws it above all views and dialogs.
+export global Tip {
+    in-out property <string> text;
+    in-out property <length> anchor-x;
+    in-out property <length> anchor-y;
+    in-out property <length> anchor-width;
+    in-out property <length> anchor-height;
+    // Grows with each tooltip. A button hides the tooltip only if the tooltip is still its own.
+    in-out property <int> serial;
+}
+
+// The layer of the tooltip: the last child of the window. The tooltip shows below its button,
+// or above it near the bottom of the window. At the sides it stays 8 px inside the window.
+export component TooltipLayer inherits Rectangle {
+    property <int> serial: Tip.serial;
+    property <int> ticks;
+    changed serial => {
+        root.ticks = 0;
+    }
+    // A tooltip goes after 5 s, as the tooltips of Windows do. The time limit also removes the
+    // tooltip of a button that left the view while the pointer did not move.
+    Timer {
+        interval: 500ms;
+        running: Tip.text != "";
+        triggered => {
+            root.ticks += 1;
+            if root.ticks >= 10 {
+                root.ticks = 0;
+                Tip.text = "";
+            }
+        }
+    }
+    if Tip.text != "": Rectangle {
+        property <length> gap: 6px;
+        property <bool> above: Tip.anchor-y + Tip.anchor-height + self.gap + self.height + 8px > root.height;
+        x: max(8px, min(Tip.anchor-x + (Tip.anchor-width - self.width) / 2, root.width - self.width - 8px));
+        y: self.above ? Tip.anchor-y - self.height - self.gap : Tip.anchor-y + Tip.anchor-height + self.gap;
+        width: tip.preferred-width + 16px;
+        height: 26px;
+        border-radius: Theme.radius-small;
+        background: Theme.p.bg-raised;
+        drop-shadow-offset-y: 4px;
+        drop-shadow-blur: 12px;
+        drop-shadow-color: #00000066;
+        accessible-role: none;
+        tip := Text {
+            text: Tip.text;
+            font-family: Theme.ui-font;
+            font-size: Theme.text-xs;
+            color: Theme.p.text-primary;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+            accessible-role: none;
+        }
+    }
+}
+
+// Copies the selected text of a text field in the same way as the copy buttons. The text stays
+// out of the clipboard history of Windows, and Sepal clears it after a time.
+export global TextClip {
+    // The text of the field and the two ends of the selection, as byte offsets.
+    callback copy(string, int, int);
+    // Copies the selection and returns the text of the field without it. After a cut, the undo
+    // history of the field is empty: Slint clears it when the code sets the text.
+    callback cut(string, int, int) -> string;
+}
+
+export global WidgetText {
+    out property <string> clear: "Clear";
+}
+
+// The tooltip of a control. Put it in the control with the hover state of the control: it takes
+// the place and the size of its parent. `hide` removes the tooltip, for example at a click that
+// removes the control from the view.
+export component TipAnchor inherits Rectangle {
+    in property <string> text;
+    in property <bool> hovered;
+    property <bool> active: root.text != "" && root.hovered;
+    property <int> serial: -1;
+    changed active => {
+        if self.active {
+            Tip.serial += 1;
+            root.serial = Tip.serial;
+            Tip.anchor-x = root.absolute-position.x;
+            Tip.anchor-y = root.absolute-position.y;
+            Tip.anchor-width = root.width;
+            Tip.anchor-height = root.height;
+            Tip.text = root.text;
+        } else {
+            root.hide();
+        }
+    }
+    public function hide() {
+        if Tip.serial == root.serial {
+            Tip.text = "";
+        }
+    }
+}
+
+// The kind is "", "primary", "ghost", "danger" or "icon".
+export component Button inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <string> kind;
+    in property <bool> enabled: true;
+    in property <length> height-of: Theme.control-height;
+    in property <length> radius: Theme.radius-control;
+    in property <string> key;
+    in property <string> tooltip;
+    // The name for a screen reader, if the text or the tooltip does not name the object.
+    in property <string> accessible-name;
+    // An icon button that shows an on state, for example a favorite: the icon has the accent fill.
+    in property <bool> on;
+    callback clicked();
+    public function quiet-focus() {
+        focus.take();
+    }
+    property <bool> hover: area.has-hover && root.enabled;
+    property <brush> fill: kind == "primary" ? Theme.p.accent : kind == "danger" ? Theme.p.danger-bg : kind == "ghost" || kind == "icon" ? transparent : Theme.p.bg-surface-alt;
+    property <brush> hover-fill: kind == "primary" ? Theme.p.accent-hi : kind == "danger" ? Theme.p.danger : kind == "ghost" || kind == "icon" ? Theme.p.bg-hover : Theme.p.bg-elevated;
+    property <color> ink: kind == "primary" ? Theme.p.text-on-accent : kind == "danger" ? (hover ? Theme.p.text-on-accent : Theme.p.danger-ink) : kind == "ghost" ? (hover ? Theme.p.text-primary : Theme.p.text-secondary) : kind == "icon" ? (hover ? Theme.p.text-primary : Theme.p.text-muted) : Theme.p.text-primary;
+    // A compact window hides the key badges. The shortcuts stay active.
+    property <bool> keyed: root.key != "" && Theme.key-hints && !Theme.compact;
+    height: height-of;
+    min-width: kind == "icon" ? height-of : row.preferred-width;
+    preferred-width: self.min-width;
+    horizontal-stretch: 0;
+    border-radius: radius;
+    background: hover ? hover-fill : fill;
+    opacity: enabled ? 1 : 0.6;
+    animate background { duration: Theme.fast; easing: Motion.ease-out; }
+    accessible-role: button;
+    accessible-label: root.accessible-name != "" ? root.accessible-name : root.text != "" ? root.text : root.tooltip;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if root.enabled {
+            root.clicked();
+        }
+    }
+    focus := KeyFocus {
+        enabled: root.enabled;
+        activated => {
+            root.clicked();
+        }
+    }
+    area := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                focus.take();
+            }
+        }
+        clicked => {
+            // A click can remove the button from the view before the pointer leaves it.
+            tip.hide();
+            root.clicked();
+        }
+    }
+    tip := TipAnchor {
+        text: root.tooltip;
+        hovered: area.has-hover;
+    }
+    row := HorizontalLayout {
+        padding-left: root.kind == "icon" ? 0px : Theme.control-padding;
+        padding-right: root.kind == "icon" ? 0px : root.keyed ? Theme.control-padding - 4px : Theme.control-padding;
+        spacing: 6px;
+        alignment: center;
+        transform-scale-x: area.pressed ? Theme.press-scale : 1;
+        transform-scale-y: area.pressed ? Theme.press-scale : 1;
+        if root.icon != "": VerticalLayout {
+            alignment: center;
+            Icon {
+                width: 16px;
+                height: 16px;
+                d: root.icon;
+                sw: 1.8;
+                ink: root.on ? Theme.p.accent : root.ink;
+                fill: root.on ? Theme.p.accent : transparent;
+            }
+        }
+        if root.text != "": Line {
+            text: root.text;
+            font-size: Theme.text-sm;
+            font-weight: Theme.weight-control;
+            color: root.ink;
+            overflow: clip;
+        }
+        if root.keyed: VerticalLayout {
+            alignment: center;
+            Key {
+                label: root.key;
+                on-accent: root.kind == "primary";
+            }
+        }
+    }
+    if focus.ring: FocusRing {
+        inner-width: root.width;
+        inner-height: root.height;
+        radius: root.radius;
+    }
+}
+
+component FieldFrame inherits Rectangle {
+    in property <bool> focused;
+    in property <bool> invalid;
+    border-radius: Theme.radius-control;
+    background: Theme.p.bg-input;
+    Rectangle {
+        border-radius: Theme.radius-control;
+        border-width: root.focused ? 2px : root.invalid ? 1px : 0px;
+        border-color: root.focused ? Theme.p.accent : Theme.p.danger;
+    }
+}
+
+// A password field hides its text until `revealed` is true.
+export component Field inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder;
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <bool> invalid;
+    in property <bool> password;
+    in property <bool> revealed;
+    in property <bool> mono;
+    // The space at the end for the buttons of the field.
+    in property <length> end-space;
+    callback edited(string);
+    callback accepted();
+    // Each key that reaches the field.
+    callback typed();
+    out property <bool> has-focus: input.has-focus;
+    public function focus-input() {
+        input.focus();
+    }
+    public function select-all() {
+        input.select-all();
+    }
+    height: Theme.form-control-height;
+    min-width: 0px;
+    FieldFrame {
+        focused: input.has-focus;
+        invalid: root.invalid;
+    }
+    if root.text == "": Text {
+        x: Theme.control-padding;
+        width: max(0px, root.width - 2 * Theme.control-padding - root.end-space);
+        height: root.height;
+        vertical-alignment: center;
+        text: root.placeholder;
+        font-family: Theme.ui-font;
+        font-size: Theme.text-sm;
+        color: Theme.p.text-muted;
+        overflow: elide;
+    }
+    // The text of a long value stays inside the field, clear of the buttons.
+    Rectangle {
+        x: Theme.control-padding;
+        width: max(0px, root.width - 2 * Theme.control-padding - root.end-space);
+        height: root.height;
+        clip: true;
+    input := TextInput {
+        width: parent.width;
+        height: root.height;
+        vertical-alignment: center;
+        text <=> root.text;
+        enabled: root.enabled;
+        accessible-label: root.label;
+        input-type: root.password && !root.revealed ? InputType.password : InputType.text;
+        single-line: true;
+        key-pressed(event) => {
+            root.typed();
+            if event.modifiers.control && !event.modifiers.shift && self.input-type != InputType.password && self.anchor-position-byte-offset != self.cursor-position-byte-offset {
+                if event.text == "c" || event.text == "C" {
+                    TextClip.copy(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset);
+                    return accept;
+                }
+                if event.text == "x" || event.text == "X" {
+                    let start = min(self.anchor-position-byte-offset, self.cursor-position-byte-offset);
+                    let rest = TextClip.cut(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset);
+                    // If the copy fails, the text and the selection stay.
+                    if rest != self.text {
+                        self.text = rest;
+                        self.set-selection-offsets(start, start);
+                        root.edited(self.text);
+                    }
+                    return accept;
+                }
+            }
+            reject
+        }
+        font-family: root.mono ? Theme.mono-font : Theme.ui-font;
+        font-size: Theme.text-sm;
+        color: root.enabled ? Theme.p.text-primary : Theme.p.text-tertiary;
+        selection-background-color: Theme.p.accent.with-alpha(0.35);
+        selection-foreground-color: Theme.p.text-primary;
+        edited => {
+            root.edited(self.text);
+        }
+        accepted => {
+            root.accepted();
+        }
+    }
+    }
+    @children
+}
+
+export component TextArea inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder;
+    in property <string> label;
+    callback edited(string);
+    min-height: 110px;
+    FieldFrame {
+        focused: input.has-focus;
+    }
+    if root.text == "": Text {
+        x: Theme.control-padding;
+        y: 11px;
+        width: root.width - 2 * Theme.control-padding;
+        text: root.placeholder;
+        font-family: Theme.ui-font;
+        font-size: Theme.text-sm;
+        color: Theme.p.text-muted;
+    }
+    input := TextInput {
+        x: Theme.control-padding;
+        y: 11px;
+        width: root.width - 2 * Theme.control-padding;
+        height: root.height - 22px;
+        text <=> root.text;
+        accessible-label: root.label;
+        single-line: false;
+        wrap: word-wrap;
+        font-family: Theme.ui-font;
+        font-size: Theme.text-sm;
+        color: Theme.p.text-primary;
+        selection-background-color: Theme.p.accent.with-alpha(0.35);
+        selection-foreground-color: Theme.p.text-primary;
+        edited => {
+            root.edited(self.text);
+        }
+        key-pressed(event) => {
+            if event.modifiers.control && !event.modifiers.shift && self.anchor-position-byte-offset != self.cursor-position-byte-offset {
+                if event.text == "c" || event.text == "C" {
+                    TextClip.copy(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset);
+                    return accept;
+                }
+                if event.text == "x" || event.text == "X" {
+                    let start = min(self.anchor-position-byte-offset, self.cursor-position-byte-offset);
+                    let rest = TextClip.cut(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset);
+                    // If the copy fails, the text and the selection stay.
+                    if rest != self.text {
+                        self.text = rest;
+                        self.set-selection-offsets(start, start);
+                        root.edited(self.text);
+                    }
+                    return accept;
+                }
+            }
+            reject
+        }
+    }
+}
+
+export component SearchField inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder;
+    in property <string> key-label: "Ctrl+F";
+    callback edited(string);
+    callback accepted();
+    callback escape();
+    // The arrow keys move the selection of the list below the field.
+    callback step(int);
+    // Ctrl+C without a selection of text.
+    callback copy-empty();
+    public function focus-input() {
+        input.focus();
+        input.select-all();
+    }
+    out property <bool> has-focus: input.has-focus;
+    height: Theme.control-height;
+    min-width: 80px;
+    border-radius: Theme.radius-control;
+    background: Theme.p.bg-surface-alt;
+    Rectangle {
+        border-radius: Theme.radius-control;
+        border-width: input.has-focus ? 2px : 0px;
+        border-color: Theme.p.accent;
+    }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 8px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                width: 15px;
+                height: 15px;
+                d: Icons.search;
+                ink: Theme.p.text-muted;
+            }
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            // A placeholder that does not fit stays hidden: the search icon names the field.
+            if root.text == "": Text {
+                x: 0;
+                width: parent.width;
+                height: parent.height;
+                visible: self.preferred-width <= self.width;
+                vertical-alignment: center;
+                text: root.placeholder;
+                font-family: Theme.ui-font;
+                font-size: Theme.text-sm;
+                color: Theme.p.text-muted;
+            }
+            input := TextInput {
+                x: 0;
+                width: parent.width;
+                height: parent.height;
+                vertical-alignment: center;
+                text <=> root.text;
+                accessible-label: root.placeholder;
+                single-line: true;
+                font-family: Theme.ui-font;
+                font-size: Theme.text-sm;
+                color: Theme.p.text-primary;
+                selection-background-color: Theme.p.accent.with-alpha(0.35);
+                selection-foreground-color: Theme.p.text-primary;
+                edited => {
+                    root.edited(self.text);
+                }
+                accepted => {
+                    root.accepted();
+                }
+                key-pressed(event) => {
+                    if event.text == Key.Escape {
+                        root.escape();
+                        return accept;
+                    }
+                    if event.text == Key.UpArrow || event.text == Key.DownArrow {
+                        root.step(event.text == Key.UpArrow ? -1 : 1);
+                        return accept;
+                    }
+                    if event.modifiers.control && !event.modifiers.shift && (event.text == "c" || event.text == "C") {
+                        if self.cursor-position-byte-offset == self.anchor-position-byte-offset {
+                            root.copy-empty();
+                        } else {
+                            TextClip.copy(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset);
+                        }
+                        return accept;
+                    }
+                    if event.modifiers.control && !event.modifiers.shift && (event.text == "x" || event.text == "X") && self.cursor-position-byte-offset != self.anchor-position-byte-offset {
+                        let start = min(self.anchor-position-byte-offset, self.cursor-position-byte-offset);
+                        let rest = TextClip.cut(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset);
+                        if rest != self.text {
+                            self.text = rest;
+                            self.set-selection-offsets(start, start);
+                            root.edited(self.text);
+                        }
+                        return accept;
+                    }
+                    reject
+                }
+            }
+        }
+        if root.text != "": VerticalLayout {
+            alignment: center;
+            clear := TouchArea {
+                width: 22px;
+                height: 22px;
+                mouse-cursor: pointer;
+                accessible-role: button;
+                accessible-label: WidgetText.clear;
+                accessible-action-default => {
+                    root.text = "";
+                    root.edited("");
+                }
+                clicked => {
+                    clear-tip.hide();
+                    root.text = "";
+                    root.edited("");
+                    input.focus();
+                }
+                clear-tip := TipAnchor {
+                    text: WidgetText.clear;
+                    hovered: clear.has-hover;
+                }
+                Icon {
+                    x: 4px;
+                    y: 4px;
+                    width: 14px;
+                    height: 14px;
+                    d: Icons.x;
+                    ink: Theme.p.text-muted;
+                }
+            }
+        }
+        if root.text == "" && Theme.key-hints && !Theme.compact: VerticalLayout {
+            alignment: center;
+            Key {
+                label: root.key-label;
+            }
+        }
+    }
+}
+
+// The caller changes `checked` in `toggled`.
+export component Switch inherits Rectangle {
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    in property <string> label;
+    callback toggled(bool);
+    property <bool> armed;
+    width: 46px;
+    height: 28px;
+    border-radius: self.height / 2;
+    background: checked ? Theme.p.accent : Theme.p.bg-elevated;
+    opacity: enabled ? 1 : 0.6;
+    animate background { duration: (root.armed ? Theme.normal : 0ms); easing: Motion.ease-out; }
+    accessible-role: switch;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if root.enabled {
+            root.toggled(!root.checked);
+        }
+    }
+    focus := KeyFocus {
+        enabled: root.enabled;
+        activated => {
+            root.armed = true;
+            root.toggled(!root.checked);
+        }
+    }
+    TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                focus.take();
+            }
+        }
+        clicked => {
+            root.armed = true;
+            root.toggled(!root.checked);
+        }
+    }
+    Rectangle {
+        x: 4px + (root.checked ? 18px : 0px);
+        y: 4px;
+        width: 20px;
+        height: 20px;
+        border-radius: 10px;
+        background: root.checked ? Theme.p.text-on-accent : Theme.p.text-secondary;
+        animate x { duration: (root.armed ? 200ms : 0ms); easing: Motion.ease-out; }
+    }
+    if focus.ring: FocusRing {
+        inner-width: root.width;
+        inner-height: root.height;
+        radius: root.height / 2;
+    }
+}
+
+// The caller changes `checked` in `toggled`.
+export component SwitchRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <bool> checked;
+    callback toggled(bool);
+    spacing: 12px;
+    Line {
+        text: root.label;
+        font-size: Theme.text-sm;
+        color: Theme.p.text-primary;
+        horizontal-stretch: 1;
+        line: 28px;
+    }
+    Switch {
+        label: root.label;
+        checked: root.checked;
+        toggled(value) => {
+            root.toggled(value);
+        }
+    }
+}
+
+// The arrow keys change the value by one.
+export component Slider inherits Rectangle {
+    in property <int> minimum;
+    in property <int> maximum;
+    in property <int> value;
+    in property <string> label;
+    callback changed(int);
+    property <float> share: (root.value - root.minimum) / max(1, root.maximum - root.minimum);
+    height: 28px;
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-value: root.value;
+    accessible-value-minimum: root.minimum;
+    accessible-value-maximum: root.maximum;
+    function set-from(x: length) {
+        root.changed(clamp(round(root.minimum + (x - 10px) / max(1px, root.width - 20px) * (root.maximum - root.minimum)), root.minimum, root.maximum));
+    }
+    Rectangle {
+        x: 0;
+        y: (root.height - 6px) / 2;
+        width: root.width;
+        height: 6px;
+        border-radius: 3px;
+        background: Theme.p.bg-input;
+    }
+    Rectangle {
+        x: 0;
+        y: (root.height - 6px) / 2;
+        width: 10px + root.share * (root.width - 20px);
+        height: 6px;
+        border-radius: 3px;
+        background: Theme.p.accent;
+    }
+    knob := Rectangle {
+        x: root.share * (root.width - 20px);
+        y: (root.height - 20px) / 2;
+        width: 20px;
+        height: 20px;
+        border-radius: 10px;
+        background: Theme.p.text-primary;
+    }
+    focus := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.RightArrow || event.text == Key.UpArrow {
+                root.changed(min(root.maximum, root.value + 1));
+                return accept;
+            }
+            if event.text == Key.LeftArrow || event.text == Key.DownArrow {
+                root.changed(max(root.minimum, root.value - 1));
+                return accept;
+            }
+            reject
+        }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                focus.focus();
+                root.set-from(self.mouse-x);
+            }
+        }
+        moved => {
+            if self.pressed {
+                root.set-from(self.mouse-x);
+            }
+        }
+    }
+    if focus.has-focus: FocusRing {
+        x: knob.x - 4px;
+        y: knob.y - 4px;
+        inner-width: knob.width;
+        inner-height: knob.height;
+        radius: 10px;
+    }
+}
+
+export component Tag inherits Rectangle {
+    in property <string> text;
+    in property <bool> current;
+    height: Theme.tag-height;
+    width: t.preferred-width + 18px;
+    border-radius: self.height / 2;
+    background: root.current ? Theme.p.accent-muted : Theme.p.bg-surface-alt;
+    t := Text {
+        text: root.text;
+        font-family: Theme.ui-font;
+        font-size: Theme.text-xs;
+        font-weight: 500;
+        color: root.current ? Theme.p.accent : Theme.p.text-secondary;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+export component FormRow inherits VerticalLayout {
+    in property <string> label;
+    in property <string> hint;
+    spacing: 6px;
+    Line {
+        text: root.label;
+        font-size: Theme.text-sm;
+        font-weight: 500;
+        color: Theme.p.text-secondary;
+    }
+    @children
+    if root.hint != "": Text {
+        text: root.hint;
+        font-family: Theme.ui-font;
+        font-size: Theme.text-xs;
+        color: Theme.p.text-muted;
+        wrap: word-wrap;
+    }
+}
+
+// The content sets `content-height`.
+export component Scroll inherits Rectangle {
+    in property <length> content-height;
+    out property <length> viewport-y: flick.content-y;
+    public function show-range(top: length, bottom: length) {
+        if top < -flick.content-y {
+            flick.content-y = -top;
+        } else if bottom > -flick.content-y + flick.height {
+            flick.content-y = flick.height - bottom;
+        }
+    }
+    flick := Flickable {
+        content-height: max(root.content-height, self.height);
+        content-width: self.width;
+        // A drag of the mouse selects text, as in other desktop apps. The wheel, the touchpad
+        // and a touch screen still scroll.
+        mouse-drag-pan-enabled: false;
+        @children
+    }
+    if root.content-height > root.height: Rectangle {
+        x: root.width - 6px;
+        y: 4px + (root.height - 8px - self.height) * (-flick.content-y / max(1px, root.content-height - root.height));
+        width: 4px;
+        height: max(24px, (root.height - 8px) * root.height / root.content-height);
+        border-radius: 2px;
+        background: Theme.p.scrollbar-thumb;
+    }
+}

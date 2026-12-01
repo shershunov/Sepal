@@ -1,0 +1,489 @@
+import { Motion, Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Button, FocusRing, FormRow, Icon, KeyFocus, Line, Scroll, SwitchRow } from "widgets.slint";
+import { AboutSlint } from "std-widgets.slint";
+import { PasswordField } from "unlock.slint";
+import { BackupRow, Choice, SchemeRow, Session } from "globals.slint";
+
+export global SettingsText {
+    out property <string> title: "Settings";
+    out property <string> back: "Back";
+    out property <string> appearance: "Appearance";
+    out property <string> key-hints: "Show keyboard shortcuts";
+    out property <string> security: "Lock and clipboard";
+    out property <string> lock-after: "Lock after (min)";
+    out property <string> clear-after: "Clear clipboard after (s)";
+    out property <string> password: "Master password";
+    out property <string> current: "Current";
+    out property <string> current-long: "Current master password";
+    out property <string> new-password: "New";
+    out property <string> new-password-long: "New master password";
+    out property <string> repeat: "Repeat new";
+    out property <string> repeat-long: "Repeat the new master password";
+    out property <string> password-placeholder: "8 or more characters";
+    out property <string> cost: "Protection from password guessing";
+    out property <string> cost-hint: "Strong is two times slower to guess and to unlock.";
+    out property <string> change-password: "Change master password";
+    out property <string> change-protection: "Change protection";
+    out property <string> saving: "Saving…";
+    out property <string> backups: "Backups";
+    out property <string> no-backups: "No backups";
+    out property <string> restore: "Restore";
+    out property <string> restore-body: "Sepal will keep the current vault as a backup. The vault will lock.";
+    out property <string> cancel: "Cancel";
+    out property <string> about: "About";
+    out property <string> product: "Sepal";
+}
+
+component Choices inherits Rectangle {
+    in property <[Choice]> options;
+    in property <int> value;
+    in property <string> label;
+    callback chosen(int);
+    height: 40px;
+    border-radius: Theme.radius-control;
+    background: Theme.p.bg-input;
+    accessible-role: tab-list;
+    accessible-label: root.label;
+    HorizontalLayout {
+        padding: 4px;
+        spacing: 2px;
+        alignment: start;
+        for option in root.options: Rectangle {
+            property <bool> current: option.value == root.value;
+            width: text.preferred-width + 24px;
+            border-radius: Theme.radius-control - 4px;
+            background: self.current ? Theme.p.bg-raised : area.has-hover ? Theme.p.bg-hover : transparent;
+            animate background { duration: Theme.fast; easing: Motion.ease-out; }
+            accessible-role: tab;
+            accessible-label: option.label;
+            accessible-item-selected: self.current;
+            accessible-action-default => {
+                root.chosen(option.value);
+            }
+            focus := KeyFocus {
+                activated => {
+                    root.chosen(option.value);
+                }
+            }
+            area := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.chosen(option.value);
+                }
+            }
+            text := Text {
+                text: option.label;
+                font-family: Theme.ui-font;
+                font-size: Theme.text-sm;
+                font-weight: 500;
+                color: parent.current ? Theme.p.text-primary : Theme.p.text-secondary;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            if focus.ring: FocusRing {
+                inner-width: parent.width;
+                inner-height: parent.height;
+                radius: parent.border-radius;
+            }
+        }
+    }
+}
+
+component Section inherits Rectangle {
+    in property <string> title;
+    border-radius: Theme.radius-surface;
+    background: Theme.p.bg-surface;
+    height: content.preferred-height;
+    content := VerticalLayout {
+        padding: 18px;
+        spacing: 14px;
+        Line {
+            line: 22px;
+            text: root.title;
+            font-size: Theme.text-md;
+            font-weight: 600;
+            color: Theme.p.text-primary;
+        }
+        @children
+    }
+}
+
+component SchemeOption inherits Rectangle {
+    in property <SchemeRow> scheme;
+    in property <bool> current;
+    callback clicked();
+    height: 44px;
+    border-radius: 12px;
+    background: root.current ? Theme.p.accent-ghost : area.has-hover ? Theme.p.bg-hover : transparent;
+    accessible-role: radio-button;
+    accessible-label: root.scheme.name;
+    accessible-checked: root.current;
+    accessible-action-default => {
+        root.clicked();
+    }
+    focus := KeyFocus {
+        activated => {
+            root.clicked();
+        }
+    }
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 46px;
+                height: 22px;
+                border-radius: 11px;
+                background: root.scheme.base;
+                HorizontalLayout {
+                    padding: 5px;
+                    spacing: 4px;
+                    Rectangle {
+                        border-radius: 6px;
+                        background: root.scheme.accent;
+                    }
+                    Rectangle {
+                        border-radius: 6px;
+                        background: root.scheme.text;
+                    }
+                }
+            }
+        }
+        Line {
+            horizontal-stretch: 1;
+            text: root.scheme.name;
+            font-size: Theme.text-sm;
+            font-weight: root.current ? 600 : 500;
+            color: Theme.p.text-primary;
+        }
+        if root.current: VerticalLayout {
+            alignment: center;
+            Icon {
+                width: 16px;
+                height: 16px;
+                d: Icons.check;
+                ink: Theme.p.accent;
+            }
+        }
+    }
+    if focus.ring: FocusRing {
+        inner-width: root.width;
+        inner-height: root.height;
+        radius: root.border-radius;
+        offset: -2px;
+    }
+}
+
+component BackupItem inherits Rectangle {
+    in property <BackupRow> backup;
+    callback restore();
+    height: 48px;
+    border-radius: 12px;
+    background: area.has-hover ? Theme.p.bg-hover : transparent;
+    area := TouchArea { }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 6px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                width: 16px;
+                height: 16px;
+                d: Icons.history;
+                ink: Theme.p.text-muted;
+            }
+        }
+        Line {
+            horizontal-stretch: 1;
+            text: root.backup.label;
+            font-family: Theme.num-font;
+            font-size: Theme.text-sm;
+            color: Theme.p.text-primary;
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                kind: "ghost";
+                text: SettingsText.restore;
+                height-of: 34px;
+                clicked => {
+                    root.restore();
+                }
+            }
+        }
+    }
+}
+
+export component SettingsView inherits Rectangle {
+    in property <bool> with-back: true;
+    // A finished change of the master password clears the fields.
+    property <int> password-done: Session.password-done;
+    changed password-done => {
+        current.text = "";
+        new-password.text = "";
+        repeat.text = "";
+    }
+    VerticalLayout {
+        if Theme.narrow: HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 16px;
+            padding-top: 4px;
+            padding-bottom: 4px;
+            spacing: 6px;
+            VerticalLayout {
+                alignment: center;
+                Button {
+                    kind: "icon";
+                    icon: Icons.chevron-left;
+                    tooltip: SettingsText.back;
+                    clicked => {
+                        Session.settings-open = false;
+                    }
+                }
+            }
+            Line {
+                line: 40px;
+                horizontal-stretch: 1;
+                text: SettingsText.title;
+                font-size: Theme.text-md;
+                font-weight: 600;
+                color: Theme.p.text-primary;
+            }
+        }
+        // The action Show backups of a note and the command About Sepal move the view to their
+        // section. The timer waits 30 ms: the sections get their places only after the first
+        // layout of the view.
+        Timer {
+            interval: 30ms;
+            running: Session.settings-section != "";
+            triggered => {
+                if Session.settings-section == "backups" {
+                    scroll.show-range(backups.y, backups.y + backups.height);
+                } else if Session.settings-section == "about" {
+                    scroll.show-range(about.y, about.y + about.height);
+                }
+                Session.settings-section = "";
+            }
+        }
+        scroll := Scroll {
+            vertical-stretch: 1;
+            content-height: sections.preferred-height;
+            sections := VerticalLayout {
+                x: 0;
+                width: min(720px, parent.width);
+                alignment: start;
+                padding: 16px;
+                padding-top: 4px;
+                spacing: 14px;
+                Section {
+                    title: SettingsText.security;
+                    FormRow {
+                        label: SettingsText.lock-after;
+                        Choices {
+                            label: SettingsText.lock-after;
+                            options: Session.lock-options;
+                            value: Session.lock-minutes;
+                            chosen(value) => {
+                                Session.set-lock-minutes(value);
+                            }
+                        }
+                    }
+                    FormRow {
+                        label: SettingsText.clear-after;
+                        Choices {
+                            label: SettingsText.clear-after;
+                            options: Session.clipboard-options;
+                            value: Session.clipboard-seconds;
+                            chosen(value) => {
+                                Session.set-clipboard-seconds(value);
+                            }
+                        }
+                    }
+                }
+                Section {
+                    title: SettingsText.password;
+                    FormRow {
+                        label: SettingsText.current;
+                        current := PasswordField {
+                            label: SettingsText.current-long;
+                        }
+                    }
+                    FormRow {
+                        label: SettingsText.new-password;
+                        new-password := PasswordField {
+                            label: SettingsText.new-password-long;
+                            placeholder: SettingsText.password-placeholder;
+                        }
+                    }
+                    FormRow {
+                        label: SettingsText.repeat;
+                        repeat := PasswordField {
+                            label: SettingsText.repeat-long;
+                        }
+                    }
+                    FormRow {
+                        label: SettingsText.cost;
+                        hint: SettingsText.cost-hint;
+                        Choices {
+                            label: SettingsText.cost;
+                            options: Session.cost-options;
+                            value: Session.cost;
+                            chosen(value) => {
+                                Session.cost = value;
+                            }
+                        }
+                    }
+                    if Session.password-error != "": Text {
+                        text: Session.password-error;
+                        font-family: Theme.ui-font;
+                        font-size: Theme.text-xs;
+                        color: Theme.p.danger-ink;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        Button {
+                            kind: "primary";
+                            text: Session.busy ? SettingsText.saving : new-password.text != "" ? SettingsText.change-password : SettingsText.change-protection;
+                            enabled: !Session.busy;
+                            clicked => {
+                                Session.change-password(current.text, new-password.text, repeat.text);
+                            }
+                        }
+                    }
+                }
+                Section {
+                    title: SettingsText.appearance;
+                    VerticalLayout {
+                        spacing: 2px;
+                        for scheme in Session.schemes: SchemeOption {
+                            scheme: scheme;
+                            current: scheme.id == Session.scheme;
+                            clicked => {
+                                Session.set-scheme(scheme.id);
+                            }
+                        }
+                    }
+                    SwitchRow {
+                        label: SettingsText.key-hints;
+                        checked: Theme.key-hints;
+                        toggled(value) => {
+                            Session.set-key-hints(value);
+                        }
+                    }
+                }
+                backups := Section {
+                    title: SettingsText.backups;
+                    if Session.backups.length == 0: Line {
+                        text: SettingsText.no-backups;
+                        font-size: Theme.text-sm;
+                        color: Theme.p.text-muted;
+                    }
+                    VerticalLayout {
+                        spacing: 2px;
+                        for backup[index] in Session.backups: BackupItem {
+                            backup: backup;
+                            restore => {
+                                Session.confirm-restore = index;
+                            }
+                        }
+                    }
+                }
+                about := Section {
+                    title: SettingsText.about;
+                    Line {
+                        text: SettingsText.product + " " + Session.version;
+                        font-size: Theme.text-sm;
+                        color: Theme.p.text-secondary;
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        AboutSlint { }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component Scrim inherits Rectangle {
+    callback dismissed();
+    background: #00000080;
+    TouchArea {
+        clicked => {
+            root.dismissed();
+        }
+    }
+}
+
+export component RestoreDialog inherits Rectangle {
+    init => {
+        cancel.quiet-focus();
+    }
+    Scrim {
+        dismissed => {
+            Session.confirm-restore = -1;
+        }
+    }
+    Rectangle {
+        width: min(440px, root.width - 32px);
+        height: content.preferred-height;
+        x: (root.width - self.width) / 2;
+        y: max(16px, (root.height - self.height) / 2);
+        border-radius: Theme.radius-dialog;
+        background: Theme.p.bg-surface;
+        drop-shadow-offset-y: 16px;
+        drop-shadow-blur: 40px;
+        drop-shadow-color: #0000008c;
+        TouchArea { }
+        content := VerticalLayout {
+            padding: 24px;
+            spacing: 14px;
+            Text {
+                text: "Restore the backup of \{Session.backups[Session.confirm-restore].label}?";
+                font-family: Theme.ui-font;
+                font-size: Theme.text-md;
+                font-weight: 600;
+                color: Theme.p.text-primary;
+                wrap: word-wrap;
+            }
+            Text {
+                text: SettingsText.restore-body;
+                font-family: Theme.ui-font;
+                font-size: Theme.text-sm;
+                color: Theme.p.text-secondary;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                cancel := Button {
+                    kind: "ghost";
+                    text: SettingsText.cancel;
+                    clicked => {
+                        Session.confirm-restore = -1;
+                    }
+                }
+                Button {
+                    kind: "primary";
+                    text: SettingsText.restore;
+                    icon: Icons.history;
+                    clicked => {
+                        Session.restore-backup(Session.confirm-restore);
+                        Session.confirm-restore = -1;
+                    }
+                }
+            }
+        }
+    }
+}

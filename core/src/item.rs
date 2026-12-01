@@ -1,0 +1,382 @@
+//! Items and their encoding as tag-length-value fields.
+
+use std::fmt;
+
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+
+use crate::codec::{Reader, put_u16, put_u32};
+use crate::crypto::{self, CryptoError};
+
+/// The ID of an item: 16 random bytes.
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Zeroize)]
+pub struct ItemId([u8; 16]);
+
+impl ItemId {
+    pub(crate) const NONE: Self = Self([0; 16]);
+
+    pub(crate) fn random() -> Result<Self, CryptoError> {
+        crypto::random().map(Self)
+    }
+
+    pub(crate) const fn from_bytes(bytes: [u8; 16]) -> Self {
+        Self(bytes)
+    }
+
+    pub const fn as_bytes(&self) -> &[u8; 16] {
+        &self.0
+    }
+
+    /// The ID as 32 lowercase hexadecimal digits.
+    pub fn to_hex(&self) -> String {
+        self.0.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    pub fn from_hex(text: &str) -> Option<Self> {
+        let mut bytes = [0; 16];
+        if text.len() != 32 {
+            return None;
+        }
+        let (pairs, _) = text.as_bytes().as_chunks::<2>();
+        for (byte, pair) in bytes.iter_mut().zip(pairs) {
+            *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+        }
+        Some(Self(bytes))
+    }
+}
+
+impl fmt::Debug for ItemId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.to_hex())
+    }
+}
+
+/// A field that the user adds to an item. The UI name is "extra field".
+#[derive(Clone, Default, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
+pub struct CustomField {
+    pub name: String,
+    pub value: String,
+    /// The UI shows the value only on request.
+    pub hidden: bool,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
+pub struct Item {
+    pub id: ItemId,
+    /// The revision increases at each change. The manifest keeps the revision of each item.
+    pub revision: u64,
+    pub title: String,
+    pub username: String,
+    pub password: String,
+    pub url: String,
+    pub notes: String,
+    /// An `otpauth://` URI or a Base32 secret.
+    pub otp: String,
+    pub tags: Vec<String>,
+    pub fields: Vec<CustomField>,
+    pub favorite: bool,
+    /// Unix time in seconds.
+    pub created: i64,
+    /// Unix time in seconds.
+    pub modified: i64,
+    unknown: Vec<UnknownField>,
+}
+
+/// A field of a newer version of Sepal. The item keeps it and writes it again.
+#[derive(Clone, Default, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
+struct UnknownField {
+    tag: u16,
+    value: Vec<u8>,
+}
+
+impl fmt::Debug for Item {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Item")
+            .field("id", &self.id)
+            .field("revision", &self.revision)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub(crate) enum ItemError {
+    #[error("the field with tag {0} has a wrong length")]
+    Length(u16),
+    #[error("the field with tag {0} is not UTF-8 text")]
+    Text(u16),
+    #[error("a field is longer than the format allows")]
+    TooLong,
+}
+
+mod tag {
+    pub(super) const TITLE: u16 = 1;
+    pub(super) const USERNAME: u16 = 2;
+    pub(super) const PASSWORD: u16 = 3;
+    pub(super) const URL: u16 = 4;
+    pub(super) const NOTES: u16 = 5;
+    pub(super) const OTP: u16 = 6;
+    pub(super) const TAG: u16 = 7;
+    pub(super) const FIELD: u16 = 8;
+    pub(super) const FAVORITE: u16 = 9;
+    pub(super) const CREATED: u16 = 10;
+    pub(super) const MODIFIED: u16 = 11;
+
+    pub(super) const FIELD_NAME: u16 = 1;
+    pub(super) const FIELD_VALUE: u16 = 2;
+    pub(super) const FIELD_HIDDEN: u16 = 3;
+}
+
+/// The length in bytes of the head of a field: the tag (2 bytes) and the length (4 bytes).
+const FIELD_HEAD: usize = 6;
+
+/// Writes into a buffer with the final capacity. A buffer that grows leaves copies of the
+/// secrets in freed memory.
+struct Fields {
+    out: Zeroizing<Vec<u8>>,
+}
+
+impl Fields {
+    fn with_capacity(capacity: usize) -> Self {
+        Self {
+            out: Zeroizing::new(Vec::with_capacity(capacity)),
+        }
+    }
+
+    fn put(&mut self, tag: u16, value: &[u8]) -> Result<(), ItemError> {
+        let len = u32::try_from(value.len()).map_err(|_| ItemError::TooLong)?;
+        put_u16(&mut self.out, tag);
+        put_u32(&mut self.out, len);
+        self.out.extend_from_slice(value);
+        Ok(())
+    }
+
+    fn put_text(&mut self, tag: u16, value: &str) -> Result<(), ItemError> {
+        if value.is_empty() {
+            return Ok(());
+        }
+        self.put(tag, value.as_bytes())
+    }
+}
+
+fn text_size(value: &str) -> usize {
+    if value.is_empty() {
+        0
+    } else {
+        FIELD_HEAD + value.len()
+    }
+}
+
+impl CustomField {
+    fn encoded_len(&self) -> usize {
+        text_size(&self.name) + text_size(&self.value) + FIELD_HEAD + 1
+    }
+
+    fn encode(&self) -> Result<Zeroizing<Vec<u8>>, ItemError> {
+        let mut fields = Fields::with_capacity(self.encoded_len());
+        fields.put_text(tag::FIELD_NAME, &self.name)?;
+        fields.put_text(tag::FIELD_VALUE, &self.value)?;
+        fields.put(tag::FIELD_HIDDEN, &[u8::from(self.hidden)])?;
+        Ok(fields.out)
+    }
+
+    fn decode(data: &[u8]) -> Result<Self, ItemError> {
+        let mut field = Self::default();
+        for_each_field(data, |tag, value| {
+            match tag {
+                tag::FIELD_NAME => field.name = text(tag, value)?,
+                tag::FIELD_VALUE => field.value = text(tag, value)?,
+                tag::FIELD_HIDDEN => field.hidden = flag(tag, value)?,
+                // A custom field drops a tag that is unknown to this version. The item keeps the
+                // unknown tags of its own level.
+                _ => {}
+            }
+            Ok(())
+        })?;
+        Ok(field)
+    }
+}
+
+impl Item {
+    fn encoded_len(&self) -> usize {
+        let texts = [
+            &self.title,
+            &self.username,
+            &self.password,
+            &self.url,
+            &self.notes,
+            &self.otp,
+        ];
+        let tags: usize = self.tags.iter().map(|value| text_size(value)).sum();
+        let fields: usize = self
+            .fields
+            .iter()
+            .map(|field| FIELD_HEAD + field.encoded_len())
+            .sum();
+        let unknown: usize = self
+            .unknown
+            .iter()
+            .map(|field| FIELD_HEAD + field.value.len())
+            .sum();
+        texts.iter().map(|value| text_size(value)).sum::<usize>()
+            + tags
+            + fields
+            + unknown
+            + (FIELD_HEAD + 1)
+            + 2 * (FIELD_HEAD + 8)
+    }
+
+    pub(crate) fn encode(&self) -> Result<Zeroizing<Vec<u8>>, ItemError> {
+        let mut fields = Fields::with_capacity(self.encoded_len());
+        fields.put_text(tag::TITLE, &self.title)?;
+        fields.put_text(tag::USERNAME, &self.username)?;
+        fields.put_text(tag::PASSWORD, &self.password)?;
+        fields.put_text(tag::URL, &self.url)?;
+        fields.put_text(tag::NOTES, &self.notes)?;
+        fields.put_text(tag::OTP, &self.otp)?;
+        for value in &self.tags {
+            fields.put_text(tag::TAG, value)?;
+        }
+        for field in &self.fields {
+            fields.put(tag::FIELD, &field.encode()?)?;
+        }
+        fields.put(tag::FAVORITE, &[u8::from(self.favorite)])?;
+        fields.put(tag::CREATED, &self.created.to_le_bytes())?;
+        fields.put(tag::MODIFIED, &self.modified.to_le_bytes())?;
+        for field in &self.unknown {
+            fields.put(field.tag, &field.value)?;
+        }
+        Ok(fields.out)
+    }
+
+    pub(crate) fn decode(id: ItemId, revision: u64, data: &[u8]) -> Result<Self, ItemError> {
+        let mut item = Self::default();
+        item.id = id;
+        item.revision = revision;
+        for_each_field(data, |tag, value| item.read_field(tag, value))?;
+        Ok(item)
+    }
+
+    fn read_field(&mut self, tag: u16, value: &[u8]) -> Result<(), ItemError> {
+        match tag {
+            tag::TITLE => self.title = text(tag, value)?,
+            tag::USERNAME => self.username = text(tag, value)?,
+            tag::PASSWORD => self.password = text(tag, value)?,
+            tag::URL => self.url = text(tag, value)?,
+            tag::NOTES => self.notes = text(tag, value)?,
+            tag::OTP => self.otp = text(tag, value)?,
+            tag::TAG => self.tags.push(text(tag, value)?),
+            tag::FIELD => self.fields.push(CustomField::decode(value)?),
+            tag::FAVORITE => self.favorite = flag(tag, value)?,
+            tag::CREATED => self.created = time(tag, value)?,
+            tag::MODIFIED => self.modified = time(tag, value)?,
+            _ => self.unknown.push(UnknownField {
+                tag,
+                value: value.to_vec(),
+            }),
+        }
+        Ok(())
+    }
+}
+
+fn for_each_field(
+    data: &[u8],
+    mut visit: impl FnMut(u16, &[u8]) -> Result<(), ItemError>,
+) -> Result<(), ItemError> {
+    let mut reader = Reader::new(data);
+    while !reader.is_empty() {
+        let tag = reader.u16().ok_or(ItemError::Length(0))?;
+        let len = reader.u32().ok_or(ItemError::Length(tag))?;
+        let len = usize::try_from(len).map_err(|_| ItemError::Length(tag))?;
+        let value = reader.take(len).ok_or(ItemError::Length(tag))?;
+        visit(tag, value)?;
+    }
+    Ok(())
+}
+
+fn text(tag: u16, value: &[u8]) -> Result<String, ItemError> {
+    std::str::from_utf8(value)
+        .map(str::to_owned)
+        .map_err(|_| ItemError::Text(tag))
+}
+
+fn flag(tag: u16, value: &[u8]) -> Result<bool, ItemError> {
+    match value {
+        [0] => Ok(false),
+        [1] => Ok(true),
+        _ => Err(ItemError::Length(tag)),
+    }
+}
+
+fn time(tag: u16, value: &[u8]) -> Result<i64, ItemError> {
+    value
+        .try_into()
+        .map(i64::from_le_bytes)
+        .map_err(|_| ItemError::Length(tag))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> Item {
+        Item {
+            id: ItemId::from_bytes([7; 16]),
+            revision: 3,
+            title: "Mail".into(),
+            username: "user@example.com".into(),
+            password: "correct horse".into(),
+            url: "https://mail.example.com".into(),
+            notes: "line 1\nline 2".into(),
+            otp: "otpauth://totp/Example?secret=JBSWY3DPEHPK3PXP".into(),
+            tags: vec!["work".into(), "mail".into()],
+            fields: vec![CustomField {
+                name: "PIN".into(),
+                value: "1234".into(),
+                hidden: true,
+            }],
+            favorite: true,
+            created: 1_764_000_000,
+            modified: 1_764_500_000,
+            unknown: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn decode_reverses_encode() {
+        let item = sample();
+        let data = item.encode().unwrap();
+        assert_eq!(Item::decode(item.id, item.revision, &data).unwrap(), item);
+    }
+
+    #[test]
+    fn encode_does_not_grow_the_buffer() {
+        let item = sample();
+        let data = item.encode().unwrap();
+        assert_eq!(data.len(), data.capacity());
+    }
+
+    #[test]
+    fn decode_keeps_unknown_fields() {
+        let mut data = sample().encode().unwrap().to_vec();
+        data.extend_from_slice(&[0x10, 0x27, 3, 0, 0, 0, b'n', b'e', b'w']);
+        let item = Item::decode(ItemId::NONE, 1, &data).unwrap();
+        assert_eq!(item.encode().unwrap().as_slice(), data.as_slice());
+    }
+
+    #[test]
+    fn decode_rejects_a_cut_field() {
+        let data = sample().encode().unwrap();
+        let cut = data.get(..data.len() - 3).unwrap();
+        assert_eq!(
+            Item::decode(ItemId::NONE, 1, cut),
+            Err(ItemError::Length(tag::MODIFIED))
+        );
+    }
+
+    #[test]
+    fn hex_form_of_the_id_reverses() {
+        let id = ItemId::from_bytes([0xab; 16]);
+        assert_eq!(ItemId::from_hex(&id.to_hex()), Some(id));
+        assert_eq!(ItemId::from_hex("zz"), None);
+    }
+}

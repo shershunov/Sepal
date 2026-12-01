@@ -1,0 +1,23 @@
+[package]
+name = "sepal-core"
+description = "The vault of Sepal: the file format, the encryption and the recovery of damaged files"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT OR Apache-2.0"
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "parallel", "zeroize"] }
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc", "zeroize"] }
+crc32fast = "1.5.6"
+getrandom = "0.4.3"
+reed-solomon-simd = "3.1.0"
+thiserror.workspace = true
+# The `otpauth` feature parses `otpauth://` links.
+totp-rs = { version = "6.0.0", default-features = false, features = ["std", "otpauth", "zeroize"] }
+zeroize.workspace = true
+
+[lints]
+workspace = true

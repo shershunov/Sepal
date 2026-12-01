@@ -1,0 +1,1681 @@
+import { Motion, Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Button, Field, FocusRing, FormRow, Icon, KeyFocus, Line, Scroll, SearchField, Slider, SwitchRow, Tag, TextArea, TipAnchor } from "widgets.slint";
+import { DragArea, WindowControls } from "frame.slint";
+import { PasswordField } from "unlock.slint";
+import { SettingsView } from "settings.slint";
+import { Draft, FieldRow, ItemRow, Session } from "globals.slint";
+
+export global VaultText {
+    out property <string> product: "Sepal";
+    out property <string> tags: "Tags";
+    out property <string> lock: "Lock";
+    out property <string> settings: "Settings";
+    out property <string> search: "Search";
+    out property <string> new-item: "New item";
+    out property <string> no-items: "No items";
+    out property <string> no-matches: "No matches";
+    out property <string> username: "User name";
+    out property <string> password: "Password";
+    out property <string> website: "Website";
+    out property <string> notes: "Notes";
+    out property <string> one-time-code: "One-time code";
+    out property <string> otp-invalid: "Can't make a code. Edit the setup key.";
+    out property <string> setup-key: "Setup key for one-time codes";
+    out property <string> copy: "Copy";
+    out property <string> show: "Show";
+    out property <string> hide: "Hide";
+    out property <string> edit: "Edit";
+    out property <string> delete: "Delete";
+    out property <string> favorite: "Favorite";
+    out property <string> add-favorite: "Add to favorites";
+    out property <string> remove-favorite: "Remove from favorites";
+    out property <string> show-backups: "Show backups";
+    out property <string> back: "Back";
+    out property <string> edit-title: "Edit item";
+    out property <string> title: "Title";
+    out property <string> title-placeholder: "Mail";
+    out property <string> username-placeholder: "name@example.com";
+    out property <string> website-placeholder: "https://example.com";
+    out property <string> otp-placeholder: "Setup key or otpauth:// link";
+    out property <string> tags-placeholder: "work, mail";
+    out property <string> generate: "Generate";
+    out property <string> cancel: "Cancel";
+    out property <string> add: "Add";
+    out property <string> save: "Save";
+    out property <string> generator-title: "Generate password";
+    out property <string> generate-again: "Generate again";
+    out property <string> length: "Length";
+    out property <string> lowercase: "Lowercase";
+    out property <string> uppercase: "Uppercase";
+    out property <string> digits: "Digits";
+    out property <string> symbols: "Symbols";
+    out property <string> avoid-similar: "Avoid characters that look alike";
+    out property <string> use-password: "Use password";
+    out property <string> delete-body: "You can't undo this.";
+    out property <string> dismiss: "Dismiss";
+    out property <string> close: "Close item (Esc)";
+    out property <string> show-code: "Show one-time code";
+    out property <string> hide-code: "Hide one-time code";
+    out property <string> copy-code: "Copy one-time code";
+    out property <string> seconds-suffix: " s";
+    out property <string> commands: "Commands (Ctrl+K)";
+    out property <string> import: "Import items…";
+    out property <string> keepass-title: "KeePass master password";
+    out property <string> keepass-password: "KeePass master password";
+    out property <string> keepass-import: "Import";
+    out property <string> keepass-busy: "Importing…";
+    out property <string> export-title: "Export unencrypted items?";
+    out property <string> export-body: "Anyone who opens the CSV file can read all passwords, setup keys, and hidden values. Delete the file after use.";
+    out property <string> export: "Export";
+    out property <string> fields: "Extra fields";
+    out property <string> add-field: "Add field";
+    out property <string> remove-field: "Delete field";
+    out property <string> field-name: "Field name";
+    out property <string> field-name-placeholder: "Name";
+    out property <string> field-value: "Value";
+    out property <string> field-hidden: "Hide value in the details";
+    out property <string> show-value: "Show value";
+    out property <string> hide-value: "Hide value";
+}
+
+component SideRow inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <int> count;
+    in property <bool> current;
+    in property <string> key;
+    callback clicked();
+    height: 36px;
+    border-radius: 12px;
+    background: root.current ? Theme.p.accent-ghost : area.has-hover ? Theme.p.bg-hover : transparent;
+    animate background { duration: Theme.fast; easing: Motion.ease-out; }
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => {
+        root.clicked();
+    }
+    focus := KeyFocus {
+        activated => {
+            root.clicked();
+        }
+    }
+    area := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                focus.take();
+            }
+        }
+        clicked => {
+            root.clicked();
+        }
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                width: 16px;
+                height: 16px;
+                d: root.icon;
+                ink: root.current ? Theme.p.accent : area.has-hover ? Theme.p.text-secondary : Theme.p.text-muted;
+            }
+        }
+        Line {
+            horizontal-stretch: 1;
+            text: root.label;
+            font-size: Theme.text-sm;
+            font-weight: root.current ? 600 : 500;
+            color: root.current ? Theme.p.text-primary : Theme.p.text-secondary;
+        }
+        if root.count > 0: Line {
+            text: root.count;
+            font-family: Theme.ui-font;
+            font-size: Theme.text-xs;
+            color: Theme.p.text-muted;
+            horizontal-alignment: right;
+        }
+        if root.key != "" && Theme.key-hints: Line {
+            text: root.key;
+            font-family: Theme.mono-font;
+            font-size: 10.5px;
+            color: Theme.p.text-muted;
+        }
+    }
+    if focus.ring: FocusRing {
+        inner-width: root.width;
+        inner-height: root.height;
+        radius: root.border-radius;
+        offset: -2px;
+    }
+}
+
+export component Sidebar inherits Rectangle {
+    width: Theme.sidebar-width;
+    VerticalLayout {
+        Rectangle {
+            height: Theme.title-height;
+            DragArea { }
+            HorizontalLayout {
+                padding-left: 22px;
+                Line {
+                    line: parent.height;
+                    text: Session.vault-name != "" ? Session.vault-name : VaultText.product;
+                    font-size: Theme.text-md;
+                    font-weight: 700;
+                    letter-spacing: -0.02 * Theme.text-md;
+                    color: Theme.p.text-primary;
+                }
+            }
+        }
+        Scroll {
+            vertical-stretch: 1;
+            content-height: entries.preferred-height;
+            entries := VerticalLayout {
+                width: parent.width;
+                alignment: start;
+                padding-left: 10px;
+                padding-right: 10px;
+                padding-bottom: 12px;
+                spacing: 2px;
+                for entry in Session.sections: SideRow {
+                    icon: entry.id == "favorites" ? Icons.star : entry.id == "otp" ? Icons.clock : Icons.layers;
+                    label: entry.label;
+                    count: entry.count;
+                    current: Session.filter == entry.id && !Session.settings-open;
+                    clicked => {
+                        Session.settings-open = false;
+                        Session.set-filter(entry.id);
+                    }
+                }
+                if Session.tags.length > 0: HorizontalLayout {
+                    padding-left: 12px;
+                    padding-top: 14px;
+                    padding-bottom: 4px;
+                    Line {
+                        line: 18px;
+                        text: VaultText.tags;
+                        font-size: Theme.text-xs;
+                        font-weight: 600;
+                        color: Theme.p.text-muted;
+                    }
+                }
+                for entry in Session.tags: SideRow {
+                    icon: Icons.tag;
+                    label: entry.label;
+                    count: entry.count;
+                    current: Session.filter == entry.id && !Session.settings-open;
+                    clicked => {
+                        Session.settings-open = false;
+                        Session.set-filter(entry.id);
+                    }
+                }
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+        }
+        VerticalLayout {
+            padding: 10px;
+            spacing: 2px;
+            SideRow {
+                icon: Icons.settings;
+                label: VaultText.settings;
+                current: Session.settings-open;
+                clicked => {
+                    Session.open-settings();
+                }
+            }
+            SideRow {
+                icon: Icons.lock;
+                label: VaultText.lock;
+                key: "Ctrl+L";
+                clicked => {
+                    Session.lock();
+                }
+            }
+        }
+    }
+}
+
+component ItemRowView inherits Rectangle {
+    in property <ItemRow> entry;
+    in property <bool> current;
+    callback clicked();
+    // The columns show when the row has room for them. All rows have one width, so the columns
+    // line up.
+    property <bool> wide: root.width > 640px;
+    property <bool> wider: root.width > 880px;
+    height: 56px;
+    border-radius: Theme.radius-control;
+    background: root.current ? Theme.p.accent-ghost : area.has-hover ? Theme.p.bg-hover : transparent;
+    animate background { duration: Theme.fast; easing: Motion.ease-out; }
+    accessible-role: list-item;
+    accessible-label: root.entry.title;
+    accessible-item-selected: root.current;
+    accessible-action-default => {
+        root.clicked();
+    }
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 12px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 34px;
+                height: 34px;
+                border-radius: 11px;
+                background: root.current ? Theme.p.accent-muted : Theme.p.bg-surface-alt;
+                Text {
+                    text: root.entry.letter;
+                    font-family: Theme.ui-font;
+                    font-size: Theme.text-sm;
+                    font-weight: 600;
+                    color: root.current ? Theme.p.accent : Theme.p.text-secondary;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            Line {
+                text: root.entry.title;
+                font-size: Theme.text-sm;
+                font-weight: 600;
+                color: Theme.p.text-primary;
+            }
+            if !root.wide && root.entry.subtitle != "": Line {
+                line: 18px;
+                text: root.entry.subtitle;
+                font-size: Theme.text-xs;
+                color: Theme.p.text-muted;
+            }
+        }
+        if root.wide: Line {
+            width: root.width * 0.24;
+            text: root.entry.username;
+            font-size: Theme.text-sm;
+            color: Theme.p.text-secondary;
+        }
+        if root.wide: Line {
+            width: root.width * 0.2;
+            text: root.entry.host;
+            font-size: Theme.text-sm;
+            color: Theme.p.text-muted;
+        }
+        if root.wider: Line {
+            width: root.width * 0.14;
+            text: root.entry.tags;
+            font-size: Theme.text-xs;
+            color: Theme.p.text-muted;
+        }
+        if Session.codes-view && root.entry.has-otp: HorizontalLayout {
+            spacing: 2px;
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 112px;
+                    height: 32px;
+                    border-radius: Theme.radius-control;
+                    background: code-area.has-hover ? Theme.p.bg-elevated : Theme.p.bg-surface-alt;
+                    accessible-role: button;
+                    accessible-label: root.entry.code-shown ? VaultText.hide-code : VaultText.show-code;
+                    accessible-value: root.entry.code-shown ? root.entry.code : "";
+                    accessible-action-default => {
+                        Session.toggle-code(root.entry.id);
+                    }
+                    code-area := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            Session.toggle-code(root.entry.id);
+                        }
+                    }
+                    TipAnchor {
+                        text: root.entry.code-shown ? VaultText.hide-code : VaultText.show-code;
+                        hovered: code-area.has-hover;
+                    }
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 6px;
+                        alignment: center;
+                        Text {
+                            text: root.entry.code-shown ? root.entry.code : "••• •••";
+                            font-family: Theme.mono-font;
+                            font-size: Theme.text-sm;
+                            color: root.entry.code-shown ? Theme.p.text-primary : Theme.p.text-muted;
+                            vertical-alignment: center;
+                        }
+                        if root.entry.code-shown: Text {
+                            text: "\{root.entry.code-remaining}\{VaultText.seconds-suffix}";
+                            font-family: Theme.ui-font;
+                            font-size: Theme.text-xs;
+                            color: root.entry.code-remaining <= 5 ? Theme.p.warning : Theme.p.text-muted;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+            // The button copies the current code, also while the code is hidden.
+            VerticalLayout {
+                alignment: center;
+                Button {
+                    kind: "icon";
+                    width: 32px;
+                    height-of: 32px;
+                    icon: Icons.copy;
+                    tooltip: VaultText.copy-code;
+                    clicked => {
+                        Session.copy-code(root.entry.id);
+                    }
+                }
+            }
+        }
+        // Fixed slots keep the columns in line also for rows without the marks.
+        VerticalLayout {
+            alignment: center;
+            width: 14px;
+            if root.entry.has-otp && !Session.codes-view: Icon {
+                width: 14px;
+                height: 14px;
+                d: Icons.clock;
+                ink: Theme.p.text-muted;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            width: 14px;
+            if root.entry.favorite: Icon {
+                width: 14px;
+                height: 14px;
+                d: Icons.star;
+                ink: Theme.p.accent;
+                fill: Theme.p.accent;
+            }
+        }
+    }
+}
+
+export component ItemList inherits Rectangle {
+    property <length> row-step: 58px;
+    property <int> selected-index: Session.selected-index;
+    changed selected-index => {
+        list.show-range(self.selected-index * self.row-step, self.selected-index * self.row-step + self.row-step);
+    }
+    VerticalLayout {
+        // The sidebar shows the filter and its count. Without the sidebar, the list shows them.
+        if Theme.narrow: HorizontalLayout {
+            padding-left: 18px;
+            padding-right: 18px;
+            padding-top: 4px;
+            padding-bottom: 8px;
+            spacing: 8px;
+            Line {
+                line: 28px;
+                horizontal-stretch: 1;
+                text: Session.filter-title;
+                font-size: Theme.text-md;
+                font-weight: 600;
+                color: Theme.p.text-primary;
+            }
+            Line {
+                line: 28px;
+                text: Session.items.length;
+                font-family: Theme.ui-font;
+                font-size: Theme.text-sm;
+                color: Theme.p.text-muted;
+            }
+        }
+        if Session.items.length == 0: VerticalLayout {
+            vertical-stretch: 1;
+            alignment: center;
+            spacing: 12px;
+            Text {
+                text: Session.total == 0 || Session.query == "" ? VaultText.no-items : VaultText.no-matches;
+                font-family: Theme.ui-font;
+                font-size: Theme.text-sm;
+                color: Theme.p.text-muted;
+                horizontal-alignment: center;
+            }
+            if Session.total == 0: HorizontalLayout {
+                alignment: center;
+                spacing: 8px;
+                Button {
+                    text: VaultText.new-item;
+                    icon: Icons.plus;
+                    clicked => {
+                        Session.new-item();
+                    }
+                }
+                Button {
+                    kind: "ghost";
+                    text: VaultText.import;
+                    icon: Icons.folder-open;
+                    clicked => {
+                        Session.import();
+                    }
+                }
+            }
+        }
+        list := Scroll {
+            visible: Session.items.length > 0;
+            vertical-stretch: 1;
+            content-height: Session.items.length * root.row-step + 8px;
+            for row[index] in Session.items: ItemRowView {
+                x: 8px;
+                y: index * root.row-step;
+                width: parent.width - 16px;
+                entry: row;
+                current: row.id == Session.selected;
+                clicked => {
+                    Session.select(row.id);
+                }
+            }
+        }
+    }
+}
+
+component ValueRow inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <bool> mono;
+    in property <bool> secret;
+    in property <bool> revealed;
+    in property <string> copy-tip: VaultText.copy;
+    callback copy();
+    callback reveal(bool);
+    min-height: 58px;
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 8px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 4px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: 2px;
+            Line {
+                line: 18px;
+                text: root.label;
+                font-size: Theme.text-xs;
+                color: Theme.p.text-muted;
+            }
+            Text {
+                text: root.secret && !root.revealed ? "••••••••••••" : root.value;
+                font-family: root.mono || root.secret ? Theme.mono-font : Theme.ui-font;
+                font-size: Theme.text-base;
+                color: Theme.p.text-primary;
+                wrap: word-wrap;
+            }
+        }
+        if root.secret: VerticalLayout {
+            alignment: center;
+            Button {
+                kind: "icon";
+                icon: root.revealed ? Icons.eye-off : Icons.eye;
+                tooltip: root.revealed ? VaultText.hide : VaultText.show;
+                accessible-name: (root.revealed ? VaultText.hide : VaultText.show) + " " + root.label.to-lowercase();
+                clicked => {
+                    root.reveal(!root.revealed);
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                kind: "icon";
+                icon: Icons.copy;
+                tooltip: root.copy-tip;
+                accessible-name: VaultText.copy + " " + root.label.to-lowercase();
+                clicked => {
+                    root.copy();
+                }
+            }
+        }
+    }
+}
+
+component Block inherits Rectangle {
+    border-radius: Theme.radius-surface;
+    background: Theme.p.bg-surface;
+    height: content.preferred-height;
+    content := VerticalLayout {
+        padding: 6px;
+        spacing: 0px;
+        @children
+    }
+}
+
+component OtpBlock inherits Rectangle {
+    border-radius: Theme.radius-surface;
+    background: Theme.p.bg-surface;
+    height: 92px;
+    property <float> share: Session.otp-remaining / max(1, Session.detail.otp-period);
+    HorizontalLayout {
+        padding-left: 22px;
+        padding-right: 14px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: 6px;
+            Line {
+                line: 18px;
+                text: VaultText.one-time-code;
+                font-size: Theme.text-xs;
+                color: Theme.p.text-muted;
+            }
+            if Session.detail.otp-valid: HorizontalLayout {
+                alignment: start;
+                spacing: 12px;
+                Line {
+                    line: 32px;
+                    text: Session.otp-code;
+                    font-family: Theme.mono-font;
+                    font-size: Theme.text-2xl;
+                    font-weight: 500;
+                    color: Theme.p.text-primary;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Line {
+                        line: 18px;
+                        text: "\{Session.otp-remaining}\{VaultText.seconds-suffix}";
+                        font-family: Theme.num-font;
+                        font-size: Theme.text-xs;
+                        color: Session.otp-remaining <= 5 ? Theme.p.warning : Theme.p.text-muted;
+                    }
+                }
+            }
+            if Session.detail.otp-valid: Rectangle {
+                height: 4px;
+                border-radius: 2px;
+                background: Theme.p.bg-input;
+                Rectangle {
+                    x: 0;
+                    width: parent.width * root.share;
+                    border-radius: 2px;
+                    background: Session.otp-remaining <= 5 ? Theme.p.warning : Theme.p.accent;
+                }
+            }
+            if !Session.detail.otp-valid: Line {
+                text: VaultText.otp-invalid;
+                font-size: Theme.text-sm;
+                color: Theme.p.danger-ink;
+            }
+        }
+        if Session.detail.otp-valid: VerticalLayout {
+            alignment: center;
+            Button {
+                kind: "icon";
+                icon: Icons.copy;
+                tooltip: VaultText.copy + " (Ctrl+T)";
+                accessible-name: VaultText.copy-code;
+                clicked => {
+                    Session.copy("otp");
+                }
+            }
+        }
+    }
+}
+
+export component DetailView inherits Rectangle {
+    in property <bool> with-back;
+    if Session.detail.id != "": Scroll {
+        content-height: column.preferred-height;
+        column := VerticalLayout {
+            width: parent.width;
+            alignment: start;
+            padding: 20px;
+            padding-top: 8px;
+            spacing: 14px;
+            HorizontalLayout {
+                spacing: 6px;
+                if root.with-back: VerticalLayout {
+                    alignment: center;
+                    Button {
+                        kind: "icon";
+                        icon: Icons.chevron-left;
+                        tooltip: VaultText.back;
+                        clicked => {
+                            Session.select("");
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Text {
+                        text: Session.detail.title;
+                        font-family: Theme.ui-font;
+                        font-size: Theme.text-xl;
+                        font-weight: 600;
+                        letter-spacing: -0.02 * Theme.text-xl;
+                        color: Theme.p.text-primary;
+                        wrap: word-wrap;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        kind: "icon";
+                        icon: Icons.star;
+                        on: Session.detail.favorite;
+                        tooltip: Session.detail.favorite ? VaultText.remove-favorite : VaultText.add-favorite;
+                        clicked => {
+                            Session.toggle-favorite();
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        kind: "icon";
+                        icon: Icons.trash-2;
+                        tooltip: VaultText.delete;
+                        clicked => {
+                            Session.confirm-delete = true;
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        kind: Theme.compact ? "icon" : "";
+                        text: Theme.compact ? "" : VaultText.edit;
+                        icon: Icons.pencil;
+                        key: "Ctrl+E";
+                        tooltip: Theme.compact ? VaultText.edit + " (Ctrl+E)" : "";
+                        clicked => {
+                            Session.edit-item();
+                        }
+                    }
+                }
+                if !root.with-back: VerticalLayout {
+                    alignment: center;
+                    Button {
+                        kind: "icon";
+                        icon: Icons.x;
+                        tooltip: VaultText.close;
+                        clicked => {
+                            Session.select("");
+                        }
+                    }
+                }
+            }
+            if Session.detail.tags.length > 0: HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                for tag in Session.detail.tags: Tag {
+                    text: tag;
+                }
+            }
+            if Session.detail.username != "" || Session.detail.has-password || Session.detail.url != "": Block {
+                if Session.detail.username != "": ValueRow {
+                    label: VaultText.username;
+                    value: Session.detail.username;
+                    copy-tip: VaultText.copy + " (Ctrl+B)";
+                    copy => {
+                        Session.copy("username");
+                    }
+                }
+                if Session.detail.has-password: ValueRow {
+                    label: VaultText.password;
+                    value: Session.detail.password;
+                    secret: true;
+                    revealed: Session.detail.revealed;
+                    copy-tip: VaultText.copy + " (Ctrl+C)";
+                    copy => {
+                        Session.copy("password");
+                    }
+                    reveal(value) => {
+                        Session.reveal(value);
+                    }
+                }
+                if Session.detail.url != "": ValueRow {
+                    label: VaultText.website;
+                    value: Session.detail.url;
+                    copy => {
+                        Session.copy("url");
+                    }
+                }
+            }
+            if Session.detail.has-otp: OtpBlock { }
+            if Session.detail-fields.length > 0: Block {
+                for entry[index] in Session.detail-fields: ValueRow {
+                    label: entry.name;
+                    value: entry.value;
+                    secret: entry.hidden;
+                    revealed: entry.revealed;
+                    copy => {
+                        Session.copy-field(index);
+                    }
+                    reveal(value) => {
+                        Session.reveal-field(index, value);
+                    }
+                }
+            }
+            if Session.detail.notes != "": Block {
+                ValueRow {
+                    label: VaultText.notes;
+                    value: Session.detail.notes;
+                    copy => {
+                        Session.copy("notes");
+                    }
+                }
+            }
+            Line {
+                line: 18px;
+                text: Session.detail.modified;
+                font-size: Theme.text-xs;
+                color: Theme.p.text-muted;
+            }
+        }
+    }
+}
+
+component Scrim inherits Rectangle {
+    callback dismissed();
+    background: #00000080;
+    TouchArea {
+        clicked => {
+            root.dismissed();
+        }
+    }
+}
+
+component DialogCard inherits Rectangle {
+    Rectangle {
+        width: min(420px, root.width - 32px);
+        height: min(content.preferred-height, root.height - 32px);
+        x: (root.width - self.width) / 2;
+        y: max(16px, (root.height - self.height) / 2);
+        border-radius: Theme.radius-dialog;
+        background: Theme.p.bg-surface;
+        drop-shadow-offset-y: 16px;
+        drop-shadow-blur: 40px;
+        drop-shadow-color: #0000008c;
+        // A click on the card does not reach the scrim below it.
+        TouchArea { }
+        content := VerticalLayout {
+            padding: 24px;
+            spacing: 14px;
+            @children
+        }
+    }
+}
+
+component GeneratorDialog inherits Rectangle {
+    callback used(string);
+    callback closed();
+    init => {
+        Session.generate(Session.gen);
+    }
+    Scrim {
+        dismissed => {
+            root.closed();
+        }
+    }
+    DialogCard {
+        Line {
+            line: 24px;
+            text: VaultText.generator-title;
+            font-size: Theme.text-md;
+            font-weight: 600;
+            color: Theme.p.text-primary;
+        }
+        Rectangle {
+            height: 56px;
+            border-radius: Theme.radius-control;
+            background: Theme.p.bg-input;
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 6px;
+                spacing: 8px;
+                Line {
+                    horizontal-stretch: 1;
+                    line: 56px;
+                    text: Session.generated;
+                    font-family: Theme.mono-font;
+                    font-size: Theme.text-base;
+                    color: Theme.p.text-primary;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        kind: "icon";
+                        icon: Icons.rotate-ccw;
+                        tooltip: VaultText.generate-again;
+                        clicked => {
+                            Session.generate(Session.gen);
+                        }
+                    }
+                }
+            }
+        }
+        if Session.generator-note != "": Line {
+            line: 16px;
+            text: Session.generator-note;
+            font-size: Theme.text-xs;
+            color: Session.generator-error ? Theme.p.danger-ink : Theme.p.warning-ink;
+        }
+        HorizontalLayout {
+            Line {
+                horizontal-stretch: 1;
+                text: VaultText.length;
+                font-size: Theme.text-sm;
+                color: Theme.p.text-primary;
+            }
+            Line {
+                text: Session.gen.length;
+                font-family: Theme.num-font;
+                font-size: Theme.text-sm;
+                color: Theme.p.text-secondary;
+            }
+        }
+        Slider {
+            label: VaultText.length;
+            minimum: 8;
+            maximum: 64;
+            value: Session.gen.length;
+            changed(value) => {
+                Session.gen.length = value;
+                Session.generate(Session.gen);
+            }
+        }
+        SwitchRow {
+            label: VaultText.lowercase;
+            checked: Session.gen.lowercase;
+            toggled(value) => {
+                Session.gen.lowercase = value;
+                Session.generate(Session.gen);
+            }
+        }
+        SwitchRow {
+            label: VaultText.uppercase;
+            checked: Session.gen.uppercase;
+            toggled(value) => {
+                Session.gen.uppercase = value;
+                Session.generate(Session.gen);
+            }
+        }
+        SwitchRow {
+            label: VaultText.digits;
+            checked: Session.gen.digits;
+            toggled(value) => {
+                Session.gen.digits = value;
+                Session.generate(Session.gen);
+            }
+        }
+        SwitchRow {
+            label: VaultText.symbols;
+            checked: Session.gen.symbols;
+            toggled(value) => {
+                Session.gen.symbols = value;
+                Session.generate(Session.gen);
+            }
+        }
+        SwitchRow {
+            label: VaultText.avoid-similar;
+            checked: Session.gen.avoid-similar;
+            toggled(value) => {
+                Session.gen.avoid-similar = value;
+                Session.generate(Session.gen);
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+            Button {
+                kind: "ghost";
+                text: VaultText.cancel;
+                clicked => {
+                    root.closed();
+                }
+            }
+            Button {
+                kind: "primary";
+                text: VaultText.use-password;
+                enabled: Session.generated != "";
+                clicked => {
+                    root.used(Session.generated);
+                }
+            }
+        }
+    }
+}
+
+export component DeleteDialog inherits Rectangle {
+    init => {
+        cancel.quiet-focus();
+    }
+    Scrim {
+        dismissed => {
+            Session.confirm-delete = false;
+        }
+    }
+    DialogCard {
+        Line {
+            line: 24px;
+            text: "Delete “\{Session.detail.title}”?";
+            font-size: Theme.text-md;
+            font-weight: 600;
+            color: Theme.p.text-primary;
+        }
+        Text {
+            text: VaultText.delete-body;
+            font-family: Theme.ui-font;
+            font-size: Theme.text-sm;
+            color: Theme.p.text-secondary;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+            cancel := Button {
+                kind: "ghost";
+                text: VaultText.cancel;
+                clicked => {
+                    Session.confirm-delete = false;
+                }
+            }
+            Button {
+                kind: "danger";
+                text: VaultText.delete;
+                icon: Icons.trash-2;
+                clicked => {
+                    Session.confirm-delete = false;
+                    Session.delete-item();
+                }
+            }
+        }
+    }
+}
+
+export component ExportDialog inherits Rectangle {
+    init => {
+        cancel.quiet-focus();
+    }
+    Scrim {
+        dismissed => {
+            Session.confirm-export = false;
+        }
+    }
+    DialogCard {
+        Line {
+            line: 24px;
+            text: VaultText.export-title;
+            font-size: Theme.text-md;
+            font-weight: 600;
+            color: Theme.p.text-primary;
+        }
+        Text {
+            text: VaultText.export-body;
+            font-family: Theme.ui-font;
+            font-size: Theme.text-sm;
+            color: Theme.p.text-secondary;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+            cancel := Button {
+                kind: "ghost";
+                text: VaultText.cancel;
+                clicked => {
+                    Session.confirm-export = false;
+                }
+            }
+            Button {
+                kind: "danger";
+                text: VaultText.export;
+                icon: Icons.archive;
+                clicked => {
+                    Session.confirm-export = false;
+                    Session.export();
+                }
+            }
+        }
+    }
+}
+
+component FormError inherits Text {
+    font-family: Theme.ui-font;
+    font-size: Theme.text-xs;
+    color: Theme.p.danger-ink;
+    wrap: word-wrap;
+}
+
+component NoteButtons inherits HorizontalLayout {
+    spacing: 4px;
+    if Session.report-backups: VerticalLayout {
+        alignment: center;
+        Button {
+            kind: "ghost";
+            text: VaultText.show-backups;
+            clicked => {
+                Session.show-backups();
+            }
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        Button {
+            kind: "ghost";
+            text: VaultText.dismiss;
+            clicked => {
+                Session.dismiss-report();
+            }
+        }
+    }
+}
+
+export component KeePassDialog inherits Rectangle {
+    function submit() {
+        if !Session.busy && password.text != "" {
+            Session.import-keepass(password.text);
+        }
+    }
+    init => {
+        password.focus-input();
+    }
+    Scrim {
+        dismissed => {
+            if !Session.busy {
+                Session.close-keepass();
+            }
+        }
+    }
+    DialogCard {
+        Line {
+            line: 24px;
+            text: VaultText.keepass-title;
+            font-size: Theme.text-md;
+            font-weight: 600;
+            color: Theme.p.text-primary;
+        }
+        Line {
+            text: Session.keepass-file;
+            font-size: Theme.text-sm;
+            color: Theme.p.text-secondary;
+        }
+        password := PasswordField {
+            label: VaultText.keepass-password;
+            invalid: Session.keepass-error != "";
+            accepted => {
+                root.submit();
+            }
+        }
+        if Session.keepass-error != "": Text {
+            text: Session.keepass-error;
+            font-family: Theme.ui-font;
+            font-size: Theme.text-xs;
+            color: Theme.p.danger-ink;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+            Button {
+                kind: "ghost";
+                text: VaultText.cancel;
+                enabled: !Session.busy;
+                clicked => {
+                    Session.close-keepass();
+                }
+            }
+            Button {
+                kind: "primary";
+                text: Session.busy ? VaultText.keepass-busy : VaultText.keepass-import;
+                icon: Icons.folder-open;
+                enabled: !Session.busy && password.text != "";
+                clicked => {
+                    root.submit();
+                }
+            }
+        }
+    }
+}
+
+// The value of a hidden field shows after a click on the eye.
+component FieldEditor inherits Rectangle {
+    in property <FieldRow> entry;
+    in property <int> index;
+    // A new field and a field that is not hidden open with the input of the value.
+    property <bool> shown;
+    init => {
+        root.shown = !root.entry.hidden || root.entry.value == "";
+    }
+    function changed(name: string, value: string, hidden: bool) {
+        Session.edit-field(root.index, { name: name, value: value, hidden: hidden, revealed: false });
+    }
+    border-radius: Theme.radius-surface;
+    background: Theme.p.bg-surface;
+    height: content.preferred-height;
+    content := VerticalLayout {
+        padding: 12px;
+        spacing: 10px;
+        HorizontalLayout {
+            spacing: 6px;
+            Field {
+                horizontal-stretch: 1;
+                label: VaultText.field-name;
+                placeholder: VaultText.field-name-placeholder;
+                text: root.entry.name;
+                edited(text) => {
+                    root.changed(text, root.entry.value, root.entry.hidden);
+                }
+            }
+            if root.entry.hidden: VerticalLayout {
+                alignment: center;
+                Button {
+                    kind: "icon";
+                    icon: root.shown ? Icons.eye-off : Icons.eye;
+                    tooltip: root.shown ? VaultText.hide-value : VaultText.show-value;
+                    clicked => {
+                        root.shown = !root.shown;
+                    }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Button {
+                    kind: "icon";
+                    icon: Icons.x;
+                    tooltip: VaultText.remove-field;
+                    clicked => {
+                        Session.remove-field(root.index);
+                    }
+                }
+            }
+        }
+        if root.shown: TextArea {
+            label: VaultText.field-value;
+            placeholder: VaultText.field-value;
+            text: root.entry.value;
+            edited(text) => {
+                root.changed(root.entry.name, text, root.entry.hidden);
+            }
+        }
+        if !root.shown: Rectangle {
+            height: 40px;
+            border-radius: Theme.radius-control;
+            background: Theme.p.bg-input;
+            Line {
+                x: 12px;
+                width: parent.width - 24px;
+                line: 40px;
+                text: root.entry.value == "" ? "" : "••••••••••••";
+                font-family: Theme.mono-font;
+                font-size: Theme.text-base;
+                color: Theme.p.text-secondary;
+            }
+        }
+        SwitchRow {
+            label: VaultText.field-hidden;
+            checked: root.entry.hidden;
+            toggled(value) => {
+                root.changed(root.entry.name, root.entry.value, value);
+            }
+        }
+    }
+}
+
+export component FormView inherits Rectangle {
+    property <string> item-id: Session.draft.id;
+    public function save() {
+        Session.save-draft({
+            id: root.item-id,
+            title: title.text,
+            username: username.text,
+            password: password.text,
+            url: url.text,
+            otp: otp.text,
+            tags: tags.text,
+            notes: notes.text,
+            favorite: root.favorite,
+        });
+    }
+    public function cancel() {
+        if Session.generator-open {
+            Session.generator-open = false;
+            Session.generated = "";
+        } else {
+            Session.cancel-form();
+        }
+    }
+    property <bool> favorite: Session.draft.favorite;
+    // A new extra field moves the view to it, at the end of the form. The move waits one frame
+    // for the layout with the new field.
+    property <int> field-count: Session.draft-fields.length;
+    property <int> last-field-count;
+    property <bool> show-fields-end;
+    changed field-count => {
+        if self.field-count > self.last-field-count {
+            self.show-fields-end = true;
+        }
+        self.last-field-count = self.field-count;
+    }
+    Timer {
+        interval: 16ms;
+        running: root.show-fields-end;
+        triggered => {
+            root.show-fields-end = false;
+            form-scroll.show-range(fields-row.y + fields-row.height - 1px, fields-row.y + fields-row.height);
+        }
+    }
+    // A new error moves the view to its field.
+    property <string> error-field: Session.form-error == "" ? "" : Session.form-error-field;
+    changed error-field => {
+        if self.error-field == "title" {
+            form-scroll.show-range(title-row.y, title-row.y + title-row.height);
+        } else if self.error-field == "otp" {
+            form-scroll.show-range(otp-row.y, otp-row.y + otp-row.height);
+        } else if self.error-field == "fields" {
+            form-scroll.show-range(fields-row.y, fields-row.y + fields-row.height);
+        }
+    }
+    init => {
+        root.last-field-count = Session.draft-fields.length;
+        title.text = Session.draft.title;
+        username.text = Session.draft.username;
+        password.text = Session.draft.password;
+        url.text = Session.draft.url;
+        otp.text = Session.draft.otp;
+        tags.text = Session.draft.tags;
+        notes.text = Session.draft.notes;
+        title.focus-input();
+    }
+    // Esc and Ctrl+Enter of the fields reach this scope.
+    keys := FocusScope {
+    key-pressed(event) => {
+        if event.text == Key.Escape {
+            root.cancel();
+            return accept;
+        }
+        if event.modifiers.control && event.text == Key.Return {
+            if !Session.generator-open {
+                root.save();
+            }
+            return accept;
+        }
+        reject
+    }
+    VerticalLayout {
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 16px;
+            padding-top: 4px;
+            padding-bottom: 4px;
+            spacing: 6px;
+            VerticalLayout {
+                alignment: center;
+                Button {
+                    kind: "icon";
+                    icon: Icons.chevron-left;
+                    tooltip: VaultText.cancel + " (Esc)";
+                    clicked => {
+                        root.cancel();
+                    }
+                }
+            }
+            Line {
+                line: 40px;
+                horizontal-stretch: 1;
+                text: root.item-id == "" ? VaultText.new-item : VaultText.edit-title;
+                font-size: Theme.text-md;
+                font-weight: 600;
+                color: Theme.p.text-primary;
+            }
+        }
+        form-scroll := Scroll {
+            vertical-stretch: 1;
+            content-height: fields.preferred-height;
+            fields := VerticalLayout {
+                width: min(680px, parent.width);
+                alignment: start;
+                padding: 20px;
+                padding-top: 8px;
+                spacing: 16px;
+                title-row := FormRow {
+                    label: VaultText.title;
+                    title := Field {
+                        label: VaultText.title;
+                        placeholder: VaultText.title-placeholder;
+                    }
+                    if Session.form-error-field == "title" && Session.form-error != "": FormError {
+                        text: Session.form-error;
+                    }
+                }
+                FormRow {
+                    label: VaultText.username;
+                    username := Field {
+                        label: VaultText.username;
+                        placeholder: VaultText.username-placeholder;
+                    }
+                }
+                FormRow {
+                    label: VaultText.password;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        password := PasswordField {
+                            label: VaultText.password;
+                            horizontal-stretch: 1;
+                        }
+                        Button {
+                            text: VaultText.generate;
+                            icon: Icons.wand-sparkles;
+                            height-of: Theme.form-control-height;
+                            clicked => {
+                                Session.generator-open = true;
+                            }
+                        }
+                    }
+                }
+                FormRow {
+                    label: VaultText.website;
+                    url := Field {
+                        label: VaultText.website;
+                        placeholder: VaultText.website-placeholder;
+                    }
+                }
+                otp-row := FormRow {
+                    label: VaultText.setup-key;
+                    otp := Field {
+                        label: VaultText.setup-key;
+                        placeholder: VaultText.otp-placeholder;
+                        mono: true;
+                    }
+                    if Session.form-error-field == "otp" && Session.form-error != "": FormError {
+                        text: Session.form-error;
+                    }
+                }
+                FormRow {
+                    label: VaultText.tags;
+                    tags := Field {
+                        label: VaultText.tags;
+                        placeholder: VaultText.tags-placeholder;
+                    }
+                }
+                FormRow {
+                    label: VaultText.notes;
+                    notes := TextArea {
+                        label: VaultText.notes;
+                    }
+                }
+                fields-row := VerticalLayout {
+                    spacing: 6px;
+                    // The heading shows only above fields: alone it would only name the button.
+                    if Session.draft-fields.length > 0: Line {
+                        text: VaultText.fields;
+                        font-size: Theme.text-sm;
+                        font-weight: 500;
+                        color: Theme.p.text-secondary;
+                    }
+                    VerticalLayout {
+                        spacing: 8px;
+                        for entry[index] in Session.draft-fields: FieldEditor {
+                            entry: entry;
+                            index: index;
+                        }
+                        if Session.form-error-field == "fields" && Session.form-error != "": FormError {
+                            text: Session.form-error;
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            Button {
+                                kind: "ghost";
+                                text: VaultText.add-field;
+                                icon: Icons.plus;
+                                clicked => {
+                                    Session.add-field();
+                                }
+                            }
+                        }
+                    }
+                }
+                SwitchRow {
+                    label: VaultText.favorite;
+                    checked: root.favorite;
+                    toggled(value) => {
+                        root.favorite = value;
+                    }
+                }
+            }
+        }
+        Rectangle {
+            height: 64px;
+            HorizontalLayout {
+                padding-left: 20px;
+                padding-right: 16px;
+                spacing: 8px;
+                alignment: end;
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        kind: "ghost";
+                        text: VaultText.cancel;
+                        key: "Esc";
+                        clicked => {
+                            root.cancel();
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        kind: "primary";
+                        text: root.item-id == "" ? VaultText.add : VaultText.save;
+                        key: "Ctrl+Enter";
+                        clicked => {
+                            root.save();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if Session.generator-open: GeneratorDialog {
+        used(value) => {
+            password.text = value;
+            Session.generator-open = false;
+            Session.generated = "";
+        }
+        closed => {
+            Session.generator-open = false;
+            Session.generated = "";
+        }
+    }
+    }
+}
+
+export component WorkArea inherits Rectangle {
+    // The details panel shows only an item or the item form. Without them, the list takes the
+    // full width.
+    property <bool> panel-open: Session.selected != "" || Session.editing;
+    property <int> search-focus: Session.search-focus;
+    changed search-focus => {
+        search.focus-input();
+    }
+    border-radius: Theme.radius-surface;
+    background: Theme.p.bg-root;
+    clip: true;
+    VerticalLayout {
+        Rectangle {
+            height: Theme.title-height;
+            DragArea { }
+            HorizontalLayout {
+                padding-left: Theme.compact ? 10px : 14px;
+                padding-right: Theme.compact ? 6px : 10px;
+                spacing: Theme.compact ? 4px : 8px;
+                if Theme.narrow: VerticalLayout {
+                    alignment: center;
+                    Button {
+                        kind: "icon";
+                        icon: Icons.lock;
+                        tooltip: VaultText.lock + " (Ctrl+L)";
+                        clicked => {
+                            Session.lock();
+                        }
+                    }
+                }
+                if Theme.narrow: VerticalLayout {
+                    alignment: center;
+                    Button {
+                        kind: "icon";
+                        icon: Icons.settings;
+                        tooltip: VaultText.settings;
+                        clicked => {
+                            if Session.settings-open {
+                                Session.settings-open = false;
+                            } else {
+                                Session.open-settings();
+                            }
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    max-width: 440px;
+                    search := SearchField {
+                        placeholder: VaultText.search;
+                        text <=> Session.query;
+                        edited(value) => {
+                            Session.search(value);
+                        }
+                        escape => {
+                            if self.text != "" {
+                                self.text = "";
+                                Session.search("");
+                            }
+                        }
+                        accepted => {
+                            Session.move-selection(0);
+                        }
+                        step(delta) => {
+                            Session.move-selection(delta);
+                        }
+                        copy-empty => {
+                            Session.copy("password");
+                        }
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 0.01;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        kind: "icon";
+                        icon: Icons.ellipsis;
+                        tooltip: VaultText.commands;
+                        enabled: !Session.editing;
+                        clicked => {
+                            Session.palette-query = "";
+                            Session.palette-search("");
+                            Session.palette-open = true;
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        kind: "primary";
+                        text: Theme.compact ? "" : VaultText.new-item;
+                        icon: Icons.plus;
+                        key: Theme.compact ? "" : "Ctrl+N";
+                        tooltip: Theme.compact ? VaultText.new-item + " (Ctrl+N)" : "";
+                        clicked => {
+                            Session.new-item();
+                        }
+                    }
+                }
+                WindowControls { }
+            }
+        }
+        if Session.report != "": HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            padding-bottom: 8px;
+            Rectangle {
+                border-radius: Theme.radius-control;
+                background: Session.report-loss ? Theme.p.danger-bg : Theme.p.warning-bg;
+                height: note.preferred-height;
+                note := VerticalLayout {
+                    padding: 10px;
+                    padding-left: 14px;
+                    spacing: 6px;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        VerticalLayout {
+                            alignment: center;
+                            Icon {
+                                width: 16px;
+                                height: 16px;
+                                d: Icons.triangle-alert;
+                                ink: Session.report-loss ? Theme.p.danger-ink : Theme.p.warning-ink;
+                            }
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                            text: Session.report;
+                            font-family: Theme.ui-font;
+                            font-size: Theme.text-sm;
+                            color: Session.report-loss ? Theme.p.danger-ink : Theme.p.warning-ink;
+                            wrap: word-wrap;
+                        }
+                        if !Theme.compact: NoteButtons { }
+                    }
+                    if Theme.compact: HorizontalLayout {
+                        alignment: end;
+                        NoteButtons { }
+                    }
+                }
+            }
+        }
+        if Session.settings-open: Rectangle {
+            vertical-stretch: 1;
+            SettingsView { }
+        }
+        if Theme.compact && !Session.settings-open: Rectangle {
+            vertical-stretch: 1;
+            if Session.editing: FormView { }
+            if !Session.editing && Session.selected != "": DetailView {
+                with-back: true;
+            }
+            if !Session.editing && Session.selected == "": ItemList { }
+        }
+        if !Theme.compact && !Session.settings-open: HorizontalLayout {
+            vertical-stretch: 1;
+            padding-right: 8px;
+            padding-bottom: 8px;
+            ItemList {
+                horizontal-stretch: 1;
+            }
+            if root.panel-open: Rectangle {
+                horizontal-stretch: 0.8;
+                min-width: 400px;
+                max-width: 560px;
+                border-radius: Theme.radius-surface - 6px;
+                background: Theme.p.bg-surface.with-alpha(0.45);
+                if Session.editing: FormView { }
+                if !Session.editing: DetailView { }
+            }
+        }
+    }
+}
