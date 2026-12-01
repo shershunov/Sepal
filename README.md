@@ -26,8 +26,6 @@ Sepal adds parity data to the vault file. If a part of the file has damage, Sepa
 
 ## Download
 
-<!-- TODO: put the download link here after the first release. -->
-
 1. Download `sepal.exe` and `SHA256SUMS.txt` from the [releases page](https://github.com/shershunov/Sepal/releases/latest).
 2. Calculate the SHA-256 value of the downloaded file in PowerShell:
 
