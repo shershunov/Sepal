@@ -1,0 +1,4 @@
+[env]
+# The folder gives the ICU data without the word dictionaries of Chinese, Japanese, Thai, Lao,
+# Khmer and Burmese. The dictionaries add 3 MB to the binary.
+ICU4X_DATA_DIR = { value = "icu-data", relative = true }
