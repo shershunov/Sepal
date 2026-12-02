@@ -157,19 +157,53 @@ component SideRow inherits Rectangle {
     }
 }
 
+// The app icon without its tile and without its dim dots. The grid has 4 columns and 5 rows.
+// Whole pixels keep a 1 px gap between the dots. A fractional size merges them at 100 %.
+component BrandMark inherits Rectangle {
+    property <length> pitch: 4px;
+    property <length> dot: 3px;
+    width: 16px;
+    height: 20px;
+    for cell in [
+        { col: 1, row: 0, accent: false },
+        { col: 2, row: 0, accent: false },
+        { col: 3, row: 0, accent: false },
+        { col: 0, row: 1, accent: false },
+        { col: 1, row: 2, accent: false },
+        { col: 2, row: 2, accent: true },
+        { col: 3, row: 3, accent: false },
+        { col: 0, row: 4, accent: false },
+        { col: 1, row: 4, accent: false },
+        { col: 2, row: 4, accent: false },
+    ]: Rectangle {
+        x: cell.col * root.pitch;
+        y: cell.row * root.pitch;
+        width: root.dot;
+        height: root.dot;
+        border-radius: root.dot / 2;
+        background: cell.accent ? Theme.p.accent : Theme.p.text-primary;
+    }
+}
+
 export component Sidebar inherits Rectangle {
     width: Theme.sidebar-width;
     VerticalLayout {
         Rectangle {
             height: Theme.title-height;
             DragArea { }
+            // The mark takes the icon column of SideRow and the name starts at its label.
             HorizontalLayout {
                 padding-left: 22px;
+                spacing: 10px;
+                Rectangle {
+                    width: 16px;
+                    BrandMark { }
+                }
                 Line {
                     line: parent.height;
-                    text: Session.vault-name != "" ? Session.vault-name : VaultText.product;
+                    text: VaultText.product;
                     font-size: Theme.text-md;
-                    font-weight: 700;
+                    font-weight: 650;
                     letter-spacing: -0.02 * Theme.text-md;
                     color: Theme.p.text-primary;
                 }
