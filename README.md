@@ -101,7 +101,9 @@ Sepal uses the Rust crates `argon2` and `chacha20poly1305` for the cryptography.
 | Data-encryption key | 256 random bits. The key from the master password encrypts it. |
 | Encryption of the items | XChaCha20-Poly1305. Each item has its own random nonce and its own tag. |
 
-Quantum algorithms can speed up brute-force key search. The random 256-bit data-encryption key provides a margin against that speedup. Anyone with a copy of the vault file can try to guess the master password offline, so its strength also matters.
+Quantum algorithms can speed up brute-force key search. The random 256-bit data-encryption key provides a margin against that speedup.
+
+An attacker with a copy of the vault file can test master password guesses offline. Argon2id slows each attempt, and a strong master password makes a match harder to find.
 
 With the default setting, an unlock needs 256 MiB of memory and about 0.3 s on a computer with six cores.
 
