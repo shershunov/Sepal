@@ -5,7 +5,9 @@
 
 <p align="center">
   Sepal is a local password manager for Windows.<br>
-  It keeps all items in one encrypted file on your computer.
+  It keeps all items in one encrypted file on your computer.<br>
+  <img src="docs/images/quantum-interference.svg" width="18" height="18" align="absmiddle" alt="">
+  Its 256-bit encryption key provides a margin against quantum brute-force attacks.
 </p>
 
 <p align="center">
@@ -98,6 +100,8 @@ Sepal uses the Rust crates `argon2` and `chacha20poly1305` for the cryptography.
 | Key from the master password, setting "Strong" | Argon2id with 512 MiB of memory |
 | Data-encryption key | 256 random bits. The key from the master password encrypts it. |
 | Encryption of the items | XChaCha20-Poly1305. Each item has its own random nonce and its own tag. |
+
+Quantum algorithms can speed up brute-force key search. The random 256-bit data-encryption key provides a margin against that speedup. Anyone with a copy of the vault file can try to guess the master password offline, so its strength also matters.
 
 With the default setting, an unlock needs 256 MiB of memory and about 0.3 s on a computer with six cores.
 
