@@ -67,13 +67,13 @@ fn main() -> Result<(), slint::PlatformError> {
     Ok(())
 }
 
-/// Opens the demo vault and applies the demo variables. Each name starts with `SEPAL_DEMO_`.
+/// Opens the demo vault and applies the variables `SEPAL_DEMO_*`. `CAPS`: Caps Lock on.
 /// `SIZE=WIDTHxHEIGHT`: the logical size. `SCHEME=ID`: the color scheme. `SELECT=N`: row N from 0.
 /// `FILE=PATH`: saves the demo vault. `OPEN=PATH` and `UNLOCK=PASSWORD`: open a vault file.
 /// `CREATE=PATH`: creates a vault. `VIEW=NAME`: opens a view. The `match` below lists the views.
-/// `IMPORT=PATH`, `EXPORT=PATH`, `KEEPASS=PASSWORD`: for the view `import`. `CAPS`: Caps Lock on.
+/// `IMPORT=PATH`, `EXPORT=PATH`, `KEEPASS=PASSWORD`: for `import`. `LAYOUT=CODE`: a layout badge.
 /// `QUERY=TEXT`, `RUN=ROW`: for the view `palette`. `SECTION=backups|about`: for the view `settings`.
-/// `KEYS=PATH;PATH`: imports SSH key files. `KEY_FILE=PATH`: exports the selected key. In `keys`.
+/// `KEYS=PATH;PATH`, `KEY_FILE=PATH`: for `keys`. `TYPE=TEXT`: types into the field with the focus.
 /// `SAVE_EDIT_AFTER=MS`, `FAVORITE_AFTER=MS`, `LOCK_AFTER=MS`: change the item or lock the vault.
 #[cfg(feature = "demo")]
 fn demo_window(app: &AppWindow) {
@@ -139,6 +139,23 @@ fn demo_window(app: &AppWindow) {
         slint::Timer::single_shot(std::time::Duration::from_millis(delay), move || {
             if let Some(app) = weak.upgrade() {
                 app.global::<Session>().invoke_lock();
+            }
+        });
+    }
+    // The keys go to the window as Slint events. Windows gets no input, so a person at the
+    // computer types as usual.
+    if let Ok(typed) = std::env::var("SEPAL_DEMO_TYPE") {
+        let weak = app.as_weak();
+        slint::Timer::single_shot(std::time::Duration::from_millis(900), move || {
+            let Some(app) = weak.upgrade() else { return };
+            for character in typed.chars() {
+                let text = slint::SharedString::from(&*character.encode_utf8(&mut [0; 4]));
+                app.window()
+                    .dispatch_event(slint::platform::WindowEvent::KeyPressed {
+                        text: text.clone(),
+                    });
+                app.window()
+                    .dispatch_event(slint::platform::WindowEvent::KeyReleased { text });
             }
         });
     }

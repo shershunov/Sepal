@@ -12,6 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sepal_core::generator::{self, Options};
 use sepal_core::otp::Otp;
+use sepal_core::strength::{self, Estimate, Level, Weakness};
 use sepal_core::{
     CustomField, DamageReport, Item, ItemId, ItemKind, KdfParams, OpenError, Opened, RekeyError,
     RekeyJob, RekeyKeys, Vault, VaultError, store,
@@ -119,6 +120,21 @@ mod text {
     pub(super) const KEYS_FAILED: &str = "Can't read {}.";
     pub(super) const KEYS_UNCHECKED: &str =
         "Imported {} as it is. Sepal can't read this key format, so it didn't check the key.";
+    pub(super) const PRODUCT: &str = "Sepal";
+    pub(super) const STRENGTH_WEAK: &str = "Weak.";
+    pub(super) const STRENGTH_FAIR: &str = "Fair.";
+    pub(super) const STRENGTH_GOOD: &str = "Good.";
+    pub(super) const STRENGTH_STRONG: &str = "Strong.";
+    pub(super) const HINT_COMMON_PASSWORD: &str = "Many people use this password.";
+    pub(super) const HINT_COMMON_WORD: &str = "Common words and names are easy to guess.";
+    pub(super) const HINT_CONTEXT_WORD: &str = "Vault and app names are easy to guess.";
+    pub(super) const HINT_SEQUENCE: &str = "Sequences like abc or 6543 are easy to guess.";
+    pub(super) const HINT_REPEAT: &str = "Repeats like aaa or abcabc are easy to guess.";
+    pub(super) const HINT_KEYBOARD_ROW: &str = "Rows of keys like qwerty are easy to guess.";
+    pub(super) const HINT_DATE: &str = "Years and dates are easy to guess.";
+    pub(super) const HINT_SHORT: &str = "Add more characters.";
+    pub(super) const HINT_ALMOST: &str = "A few more characters make it strong.";
+    pub(super) const KEYBOARD_LAYOUT: &str = "Keyboard layout:";
 }
 
 const MIN_PASSWORD_CHARS: usize = 8;
@@ -509,6 +525,22 @@ fn file_label(path: &Path) -> (String, String) {
     (name, folder)
 }
 
+/// A good password needs only more length, so the advice ignores its weakness.
+fn strength_hint(estimate: Estimate) -> &'static str {
+    match (estimate.level, estimate.weakness) {
+        (Level::Strong, _) => "",
+        (Level::Good, _) => text::HINT_ALMOST,
+        (_, Some(Weakness::CommonPassword)) => text::HINT_COMMON_PASSWORD,
+        (_, Some(Weakness::CommonWord)) => text::HINT_COMMON_WORD,
+        (_, Some(Weakness::ContextWord)) => text::HINT_CONTEXT_WORD,
+        (_, Some(Weakness::Sequence)) => text::HINT_SEQUENCE,
+        (_, Some(Weakness::Repeat)) => text::HINT_REPEAT,
+        (_, Some(Weakness::KeyboardRow)) => text::HINT_KEYBOARD_ROW,
+        (_, Some(Weakness::Date)) => text::HINT_DATE,
+        (_, Some(Weakness::Short) | None) => text::HINT_SHORT,
+    }
+}
+
 fn options_from(choice: &GenOptions) -> Options {
     Options {
         length: usize::try_from(choice.length).unwrap_or(20),
@@ -642,21 +674,76 @@ impl Controller {
         }
     }
 
-    /// Shows the state of Caps Lock. A second check after 60 ms catches a key message that
-    /// Windows handles after the key event of the window.
-    fn check_caps(&self) {
-        self.show_caps();
-        Timer::single_shot(Duration::from_millis(60), || with(Self::show_caps));
+    /// Shows the state of the keyboard: Caps Lock and the layout. A second check after 60 ms
+    /// catches a key message that Windows handles after the key event of the window.
+    fn check_keyboard(&self) {
+        self.show_keyboard();
+        Timer::single_shot(Duration::from_millis(60), || with(Self::show_keyboard));
     }
 
-    fn show_caps(&self) {
+    fn show_keyboard(&self) {
         let on = crate::os::keyboard::caps_lock_on();
         // Demo screenshots show the badge without the real Caps Lock key.
         #[cfg(feature = "demo")]
         let on = on || std::env::var_os("SEPAL_DEMO_CAPS").is_some();
+        let language = crate::os::keyboard::layout_language();
+        // Demo screenshots show a given layout, not the layout of the computer that takes them.
+        #[cfg(feature = "demo")]
+        let language = std::env::var("SEPAL_DEMO_LAYOUT")
+            .ok()
+            .map(|code| crate::os::keyboard::LayoutLanguage {
+                name: code.clone(),
+                code,
+            })
+            .or(language);
+        let (code, tip) = language.map_or_else(Default::default, |language| {
+            let tip = format!("{} {}", text::KEYBOARD_LAYOUT, language.name);
+            (language.code, tip)
+        });
         if let Some(app) = self.app() {
-            app.global::<Session>().set_caps_lock(on);
+            let session = app.global::<Session>();
+            session.set_caps_lock(on);
+            session.set_layout(code.into());
+            session.set_layout_tip(tip.into());
         }
+    }
+
+    /// An attacker can know the vault name, the file name and the name Sepal. These names count as
+    /// easy words. An empty text hides the rating.
+    fn rate_password(&self, password: &str) {
+        let Some(app) = self.app() else { return };
+        let session = app.global::<Session>();
+        if password.is_empty() {
+            session.set_strength(-1);
+            session.set_strength_word(SharedString::new());
+            session.set_strength_hint(SharedString::new());
+            return;
+        }
+        let mut context = vec![text::PRODUCT.to_owned()];
+        let create_path = session.get_create_path();
+        if !create_path.is_empty() {
+            context.push(file_label(Path::new(create_path.as_str())).0);
+        }
+        {
+            let state = self.state.borrow();
+            if let Some(vault) = state.vault.as_ref() {
+                context.push(vault.name().to_owned());
+            }
+            if let Some(path) = state.path.as_deref() {
+                context.push(file_label(path).0);
+            }
+        }
+        let context: Vec<&str> = context.iter().map(String::as_str).collect();
+        let estimate = strength::estimate(password, &context);
+        let (level, word) = match estimate.level {
+            Level::Weak => (0, text::STRENGTH_WEAK),
+            Level::Fair => (1, text::STRENGTH_FAIR),
+            Level::Good => (2, text::STRENGTH_GOOD),
+            Level::Strong => (3, text::STRENGTH_STRONG),
+        };
+        session.set_strength(level);
+        session.set_strength_word(word.into());
+        session.set_strength_hint(strength_hint(estimate).into());
     }
 
     fn set_busy(&self, busy: bool) {
@@ -999,6 +1086,7 @@ impl Controller {
             session.set_unlock_error(SharedString::new());
             session.set_can_restore(false);
         }
+        self.rate_password("");
         self.show_start_screen();
         self.remove_vault_views();
         if lost && let Some(app) = self.app() {
@@ -2121,6 +2209,7 @@ impl Controller {
         };
         session.set_cost(cost);
         session.set_password_error(SharedString::new());
+        self.rate_password("");
         self.refresh_backups();
         session.set_settings_open(true);
     }
@@ -2358,7 +2447,7 @@ impl Controller {
     }
 
     fn tick(&self) {
-        self.show_caps();
+        self.show_keyboard();
         let (lock_after, open, toast_over, otp_shown) = {
             let mut state = self.state.borrow_mut();
             // The clipboard keeps a value for a minimum of 5 seconds: time for one paste.
@@ -2465,6 +2554,7 @@ pub(crate) fn connect(app: &AppWindow, settings: Settings) {
                 if session.get_create_path().is_empty() {
                     session.set_create_path(default_vault_path().into());
                 }
+                c.rate_password("");
                 session.set_screen(Screen::Create);
             }
         });
@@ -2546,7 +2636,8 @@ pub(crate) fn connect(app: &AppWindow, settings: Settings) {
     session.on_copy_field(|index| with(|c| c.copy_field(index)));
     session.on_reveal_field(|index, show| with(|c| c.reveal_field(index, show)));
     session.on_generate(|choice| with(|c| c.generate(&choice)));
-    session.on_check_caps(|| with(Controller::check_caps));
+    session.on_check_keyboard(|| with(Controller::check_keyboard));
+    session.on_rate_password(|password| with(|c| c.rate_password(&password)));
     session.on_palette_search(|query| with(|c| c.palette_search(&query)));
     session.on_palette_run(|index| with(|c| c.palette_run(index)));
     session.on_import(|| with(Controller::import));
@@ -3657,5 +3748,70 @@ mod tests {
         assert!(Vault::open(&bytes, MASTER.as_bytes()).is_ok());
         assert!(Vault::open(&store::read(&path).unwrap(), MASTER.as_bytes()).is_ok());
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_new_master_password_shows_its_strength_until_the_form_closes() {
+        let (app, window) = start();
+        let session = app.global::<Session>();
+        session.invoke_show_create();
+        frame(&window);
+        assert_eq!(session.get_strength(), -1);
+        type_text(&app, "password");
+        assert_eq!(session.get_strength(), 0);
+        assert_eq!(session.get_strength_word(), text::STRENGTH_WEAK);
+        assert_eq!(session.get_strength_hint(), text::HINT_COMMON_PASSWORD);
+        type_text(&app, "#Qv9xL!2kP7z");
+        assert_eq!(session.get_strength(), 3);
+        assert_eq!(session.get_strength_hint(), "");
+        // Two tabs move the focus past the show button to the field of the repeated password.
+        // Two more tabs move it past the show button of that field to Cancel.
+        for _ in 0..4 {
+            press(&app, Key::Tab);
+        }
+        press(&app, " ");
+        frame(&window);
+        assert_eq!(session.get_screen(), Screen::Welcome);
+        assert_eq!(session.get_strength(), -1);
+        assert_eq!(session.get_strength_word(), "");
+    }
+
+    #[test]
+    fn the_name_of_the_vault_file_is_an_easy_word() {
+        let (app, window) = start();
+        let session = app.global::<Session>();
+        session.invoke_show_create();
+        session.set_create_path(r"C:\Vaults\Hummingbird.sepal".into());
+        frame(&window);
+        type_text(&app, "Hummingbird2026");
+        assert_eq!(session.get_strength(), 0);
+        assert_eq!(session.get_strength_hint(), text::HINT_CONTEXT_WORD);
+    }
+
+    #[test]
+    fn a_lock_hides_the_strength_of_a_new_password() {
+        let (app, _window) = start();
+        open(vec![titled("Mail")], None);
+        let controller = controller();
+        controller.rate_password("dragon");
+        let session = app.global::<Session>();
+        assert_eq!(session.get_strength(), 0);
+        controller.lock();
+        assert_eq!(session.get_strength(), -1);
+        assert_eq!(session.get_strength_hint(), "");
+    }
+
+    #[test]
+    fn the_layout_badge_shows_the_language_of_windows() {
+        let (app, _window) = start();
+        controller().check_keyboard();
+        let session = app.global::<Session>();
+        match crate::os::keyboard::layout_language() {
+            Some(language) => {
+                assert_eq!(session.get_layout(), language.code.as_str());
+                assert!(session.get_layout_tip().ends_with(language.name.as_str()));
+            }
+            None => assert_eq!(session.get_layout(), ""),
+        }
     }
 }

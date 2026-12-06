@@ -1,6 +1,6 @@
-import { Theme } from "theme.slint";
+import { Motion, Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { BrandMark, Button, Field, FormRow, Icon, Line } from "widgets.slint";
+import { BrandMark, Button, Field, FormRow, Icon, Key, Line, TipAnchor } from "widgets.slint";
 import { Backdrop, Session } from "globals.slint";
 
 export global UnlockText {
@@ -116,26 +116,45 @@ component ErrorLine inherits Text {
     wrap: word-wrap;
 }
 
-// A password field with a show button. While the field has the focus and Caps Lock is on, a badge
-// shows the Caps Lock state. The badge is inside the field, so the layout stays the same.
+// A password field with a show button. While the field has the focus, a key badge shows the
+// language of the keyboard layout. Another badge shows Caps Lock if it is on. The badges are inside
+// the field, so the other controls stay in place.
 export component PasswordField inherits Field {
     in-out property <bool> show;
     property <bool> caps-visible: root.has-focus && Session.caps-lock;
+    property <bool> layout-visible: root.has-focus && Session.layout != "";
     password: true;
     revealed: root.show;
     mono: root.show;
-    end-space: root.caps-visible ? 36px + caps.width + 6px : 36px;
+    end-space: 36px + (root.layout-visible ? layout.width + 6px : 0px) + (root.caps-visible ? caps.width + 6px : 0px);
     typed => {
-        Session.check-caps();
+        Session.check-keyboard();
     }
     changed has-focus => {
         if self.has-focus {
-            Session.check-caps();
+            Session.check-keyboard();
+        }
+    }
+    layout := Rectangle {
+        visible: root.layout-visible;
+        x: root.width - 38px - self.width - 4px;
+        y: (root.height - self.height) / 2;
+        width: badge.width;
+        height: badge.height;
+        accessible-role: text;
+        accessible-label: Session.layout-tip;
+        badge := Key {
+            label: Session.layout;
+        }
+        area := TouchArea { }
+        TipAnchor {
+            text: Session.layout-tip;
+            hovered: area.has-hover && root.layout-visible;
         }
     }
     caps := Rectangle {
         visible: root.caps-visible;
-        x: root.width - 38px - self.width - 4px;
+        x: (root.layout-visible ? layout.x - 6px : root.width - 38px - 4px) - self.width;
         y: (root.height - self.height) / 2;
         width: caps-text.preferred-width + 16px;
         height: Theme.tag-height;
@@ -164,6 +183,41 @@ export component PasswordField inherits Field {
         tooltip: root.show ? UnlockText.hide : UnlockText.show;
         clicked => {
             root.show = !root.show;
+        }
+    }
+}
+
+export component StrengthMeter inherits VerticalLayout {
+    property <brush> tone: Session.strength <= 0 ? Theme.p.danger : Session.strength == 1 ? Theme.p.warning : Theme.p.healthy;
+    property <brush> ink: Session.strength <= 0 ? Theme.p.danger-ink : Session.strength == 1 ? Theme.p.warning-ink : Theme.p.healthy-ink;
+    spacing: 6px;
+    HorizontalLayout {
+        spacing: 4px;
+        for segment in 4: Rectangle {
+            height: 4px;
+            border-radius: 2px;
+            background: segment <= Session.strength ? root.tone : Theme.p.text-primary.with-alpha(0.09);
+            animate background { duration: Theme.fast; easing: Motion.ease-out; }
+        }
+    }
+    HorizontalLayout {
+        spacing: 4px;
+        Text {
+            text: Session.strength-word;
+            font-family: Theme.ui-font;
+            font-size: Theme.text-xs;
+            font-weight: 600;
+            color: root.ink;
+            vertical-alignment: top;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: Session.strength-hint;
+            font-family: Theme.ui-font;
+            font-size: Theme.text-xs;
+            color: Theme.p.text-muted;
+            wrap: word-wrap;
+            vertical-alignment: top;
         }
     }
 }
@@ -290,6 +344,7 @@ export component CreateView inherits Rectangle {
             if Session.create-error == "" {
                 password.text = "";
                 confirm.text = "";
+                Session.rate-password("");
                 // The focus on the empty field replaces the copy for the input method.
                 password.focus-input();
             }
@@ -333,10 +388,14 @@ export component CreateView inherits Rectangle {
             password := PasswordField {
                 label: UnlockText.master-password;
                 placeholder: UnlockText.password-placeholder;
+                edited(text) => {
+                    Session.rate-password(text);
+                }
                 accepted => {
                     confirm.focus-input();
                 }
             }
+            if Session.strength >= 0: StrengthMeter { }
         }
         FormRow {
             label: UnlockText.confirm;
@@ -360,6 +419,7 @@ export component CreateView inherits Rectangle {
                 clicked => {
                     password.text = "";
                     confirm.text = "";
+                    Session.rate-password("");
                     Session.cancel-create();
                 }
             }

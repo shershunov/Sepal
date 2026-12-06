@@ -2,7 +2,7 @@ import { Motion, Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Button, FocusRing, FormRow, Icon, KeyFocus, Line, Scroll, SwitchRow } from "widgets.slint";
 import { AboutSlint } from "std-widgets.slint";
-import { PasswordField } from "unlock.slint";
+import { PasswordField, StrengthMeter } from "unlock.slint";
 import { BackupRow, Choice, SchemeRow, Session } from "globals.slint";
 
 export global SettingsText {
@@ -232,6 +232,7 @@ export component SettingsView inherits Rectangle {
         current.text = "";
         new-password.text = "";
         repeat.text = "";
+        Session.rate-password("");
     }
     VerticalLayout {
         if Theme.narrow: HorizontalLayout {
@@ -323,7 +324,11 @@ export component SettingsView inherits Rectangle {
                         new-password := PasswordField {
                             label: SettingsText.new-password-long;
                             placeholder: SettingsText.password-placeholder;
+                            edited(text) => {
+                                Session.rate-password(text);
+                            }
                         }
+                        if Session.strength >= 0: StrengthMeter { }
                     }
                     FormRow {
                         label: SettingsText.repeat;

@@ -123,9 +123,21 @@ export global Session {
     in-out property <Screen> screen: Screen.welcome;
     in property <bool> busy;
     in property <string> version;
-    // Caps Lock is on. A password field asks for the state at each key and at its focus.
+    // Caps Lock is on. A password field asks for the state of the keyboard at each key and at its
+    // focus.
     in property <bool> caps-lock;
-    callback check-caps();
+    // The language of the keyboard layout, for example ENG. It is empty if Windows has only one
+    // layout. The tooltip names the layout in full.
+    in property <string> layout;
+    in property <string> layout-tip;
+    callback check-keyboard();
+    // The strength of a new master password while the user types it. The value is -1 for an empty
+    // field and 0 to 3 from weak to strong. `strength-word` names the level. `strength-hint` gives
+    // advice.
+    in property <int> strength: -1;
+    in property <string> strength-word;
+    in property <string> strength-hint;
+    callback rate-password(string);
 
     in property <string> vault-name;
     in property <string> vault-folder;
