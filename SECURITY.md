@@ -55,7 +55,9 @@ Sepal has no bug bounty.
 - A person who uses the computer while the vault is open can read the items.
 - Other programs can read the clipboard before Sepal clears it. After a paste, the target program holds the secret.
 - A CSV export is plain text, so anyone who gets the file can read all its items.
-- Anyone with a copy of the vault file can try to guess a short or common master password. The copy also shows the header and the plain fields of each frame. These fields give the vault ID, the number of saves, the Argon2id cost, the file layout, and the number of items. For each item, the copy shows the ID, the revision, and the length of the data. Two copies of the file thus show which items changed.
+- An exported private key file is outside the vault. Sepal limits its access list to your account, the system account, and the administrators. A key without a passphrase has no other protection there.
+- The import of SSH keys leaves the original key files in their folder.
+- Anyone with a copy of the vault file can try to guess a short or common master password. The copy also shows the header and the plain fields of each frame. These fields give the vault ID, the number of saves, the Argon2id cost, the file layout, and the number of items. For each item, the copy shows the ID, the revision, and the length of the data. The length can show that an item holds an SSH key. Two copies of the file thus show which items changed.
 - With write access to the vault file, an attacker can damage more of it than the parity data restores. The attacker can also replace the file with an older valid version, or put deleted items back from an older copy. If the attacker also puts back the older encrypted list, older revisions of items come back. Sepal opens such a file without a report.
 - The backup folder is next to the vault, so one disk failure can destroy the vault and all backups. Keep one more copy of the vault file on a different device.
 

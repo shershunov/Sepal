@@ -52,6 +52,24 @@ The password generator makes random passwords of 8 to 64 characters. You select 
 
 Sepal has five dark color schemes.
 
+### SSH keys
+
+An SSH key item holds a private key file, the public key, and an optional passphrase. Sepal keeps the private key file as it is, so an export gives the same file. The damage protection of the vault file covers the key files.
+
+The import takes one or more files. You can select all files of a folder. Sepal takes each private key file and the `.pub` file next to it. The original files stay in their folder. A key file can have 64 KiB or less.
+
+| Format | What Sepal reads from the private key file |
+|---|---|
+| OpenSSH | The public key and the key type. Sepal also checks a passphrase that you enter. |
+| PuTTY (PPK) | The public key and the key type |
+| Other PEM files, for example `BEGIN RSA PRIVATE KEY` | Nothing. The public key comes from the `.pub` file. |
+
+If the `.pub` file is for a different private key, Sepal does not import that key.
+
+The details of the item show the public key, its SHA-256 fingerprint, and the key type. You can copy the public key. Sepal never shows the private key.
+
+An exported private key file gets an access list with three entries: your account, the system account, and the administrators. OpenSSH for Windows refuses a private key file that other accounts can read.
+
 ### Keyboard
 
 <kbd>Ctrl</kbd>+<kbd>K</kbd> opens the command palette, which finds items and commands. The keyboard shortcuts operate with all keyboard layouts, for example Cyrillic and Greek.
@@ -62,8 +80,9 @@ Sepal imports data from these sources:
 
 - CSV files from Bitwarden, KeePassXC, 1Password, Chromium browsers, and Firefox
 - KeePass files (KDBX 3 and KDBX 4)
+- SSH key files in the OpenSSH, PuTTY, and PEM formats
 
-Sepal exports the items to a CSV file. That file is plain text, so delete it after use.
+Sepal exports the items to a CSV file, without the SSH key items. That file is plain text, so delete it after use. The private key of an SSH key item has its own export.
 
 ### Protection during use
 
@@ -129,6 +148,7 @@ Sepal does not have these functions:
 - Synchronization between devices
 - Autofill in a browser
 - Passkeys
+- An SSH agent
 - Mobile applications
 
 Sepal has no recovery function. If you lose the master password, you lose the items.
