@@ -103,6 +103,12 @@ export struct GenOptions {
     avoid-similar: bool,
 }
 
+// The Rust module `backdrop` draws the dot grid behind the unlock screens. The sizes are in
+// logical pixels. The scale gives the physical pixels in a logical pixel.
+export global Backdrop {
+    pure callback render(width: length, height: length, center-x: length, center-y: length, scale: float) -> image;
+}
+
 export global Session {
     in-out property <Screen> screen: Screen.welcome;
     in property <bool> busy;
@@ -209,6 +215,8 @@ export global Session {
         avoid-similar: false,
     };
     in-out property <string> generated;
+    // Increases by one when the user takes the generated password into the item form.
+    in-out property <int> generated-used;
     // A note about a weak result, or an error of the options.
     in-out property <string> generator-note;
     in-out property <bool> generator-error;

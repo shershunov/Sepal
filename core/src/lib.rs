@@ -23,4 +23,6 @@ mod damage_tests;
 
 pub use crypto::KdfParams;
 pub use item::{CustomField, Item, ItemId};
-pub use vault::{DamageReport, NewSlot, OpenError, Opened, Rekey, RekeyError, Vault, VaultError};
+pub use vault::{
+    DamageReport, OpenError, Opened, RekeyError, RekeyJob, RekeyKeys, Vault, VaultError,
+};

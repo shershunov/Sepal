@@ -1,7 +1,7 @@
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Button, Field, FormRow, Icon, Line } from "widgets.slint";
-import { Session } from "globals.slint";
+import { BrandMark, Button, Field, FormRow, Icon, Line } from "widgets.slint";
+import { Backdrop, Session } from "globals.slint";
 
 export global UnlockText {
     out property <string> product: "Sepal";
@@ -28,12 +28,55 @@ export global UnlockText {
     out property <string> caps-lock-on: "Caps Lock is on";
 }
 
+// A grid of dim dots behind the card. Some dots are lit, as in encrypted data. The picture
+// changes only with the size of the window, the scale and the position of the card.
+component Dots inherits Image {
+    in property <length> center-x;
+    in property <length> center-y;
+    source: Backdrop.render(self.width, self.height, self.center-x, self.center-y, 1px / 1phx);
+    image-fit: fill;
+    colorize: Theme.p.text-primary;
+    accessible-role: none;
+}
+
 component Card inherits Rectangle {
-    Rectangle {
+    property <length> brand-height: 38px;
+    property <length> brand-gap: 28px;
+    // The mark and the name appear above the card if the window has room for them.
+    property <bool> brand: root.height >= Theme.title-height + root.brand-height + root.brand-gap + panel.height + 24px;
+    property <length> stack: (root.brand ? root.brand-height + root.brand-gap : 0) + panel.height;
+    property <length> top: round(max(Theme.title-height, (root.height - root.stack) / 2 - 24px) / 1px) * 1px;
+    Dots {
+        width: root.width;
+        height: root.height;
+        center-x: round(root.width / 2 / 1px) * 1px;
+        center-y: round((panel.y + panel.height / 2) / 1px) * 1px;
+    }
+    if root.brand: HorizontalLayout {
+        x: round((root.width - self.preferred-width) / 2 / 1px) * 1px;
+        y: root.top;
+        width: self.preferred-width;
+        height: root.brand-height;
+        spacing: 14px;
+        BrandMark {
+            pitch: 8px;
+            dot: 6px;
+        }
+        Text {
+            text: UnlockText.product;
+            font-family: Theme.ui-font;
+            font-size: 27px;
+            font-weight: 650;
+            letter-spacing: -0.02 * 27px;
+            color: Theme.p.text-primary;
+            vertical-alignment: center;
+        }
+    }
+    panel := Rectangle {
         width: min(400px, root.width - 32px);
         height: content.preferred-height;
         x: (root.width - self.width) / 2;
-        y: max(Theme.title-height, (root.height - self.height) / 2 - 24px);
+        y: root.top + (root.brand ? root.brand-height + root.brand-gap : 0);
         border-radius: Theme.radius-dialog;
         background: Theme.p.bg-surface;
         content := VerticalLayout {
@@ -48,7 +91,7 @@ component Heading inherits VerticalLayout {
     in property <string> title;
     in property <string> subtitle;
     spacing: 4px;
-    Text {
+    if root.title != "": Text {
         text: root.title;
         font-family: Theme.ui-font;
         font-size: Theme.text-xl;
@@ -128,7 +171,6 @@ export component PasswordField inherits Field {
 export component WelcomeView inherits Rectangle {
     Card {
         Heading {
-            title: UnlockText.product;
             subtitle: UnlockText.welcome;
         }
         Button {
@@ -159,6 +201,9 @@ export component UnlockView inherits Rectangle {
         if !Session.busy && password.text != "" {
             Session.unlock(password.text);
             password.text = "";
+            // A click on the button takes the focus from the field. The focus on the empty field
+            // replaces the copy of the password that Slint keeps for the input method.
+            password.focus-input();
         }
     }
     Card {
@@ -245,6 +290,8 @@ export component CreateView inherits Rectangle {
             if Session.create-error == "" {
                 password.text = "";
                 confirm.text = "";
+                // The focus on the empty field replaces the copy for the input method.
+                password.focus-input();
             }
         }
     }

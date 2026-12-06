@@ -48,6 +48,16 @@ keepass = { version = "=0.17.0", default-features = false }
 [dev-dependencies]
 # The tests write real KeePass files. Keep the same pin as above.
 keepass = { version = "=0.17.0", default-features = false, features = ["save_kdbx4"] }
+# The test window implements the internal window trait of Slint, as the window of winit does.
+# Only then Slint keeps the text of a field for the input method, so a test can check that copy.
+# Keep the version of slint.
+i-slint-core = { version = "=1.19.1", default-features = false }
+# The tests search the memory of the test process for secrets.
+windows-sys = { version = "0.61.2", features = [
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+] }
 
 [build-dependencies]
 slint-build = "1.19.1"

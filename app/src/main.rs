@@ -1,6 +1,7 @@
 //! Sepal: a password manager for Windows that keeps all items in one encrypted file.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod backdrop;
 mod clipboard;
 mod controller;
 mod os;
@@ -72,6 +73,7 @@ fn main() -> Result<(), slint::PlatformError> {
 /// `IMPORT=PATH`, `EXPORT=PATH`, `KEEPASS=PASSWORD`: for the view `import`. `CAPS`: Caps Lock on.
 /// `QUERY=TEXT`, `RUN=ROW`: for the view `palette`. `SECTION=backups|about`: for the view `settings`.
 /// `SAVE_EDIT_AFTER=MS`, `FAVORITE_AFTER=MS`: change the selected item after a time.
+/// `LOCK_AFTER=MS`: locks the vault after a time, for a check of the memory after a lock.
 #[cfg(feature = "demo")]
 fn demo_window(app: &AppWindow) {
     match std::env::var_os("SEPAL_DEMO_OPEN") {
@@ -125,6 +127,17 @@ fn demo_window(app: &AppWindow) {
                 draft.title = format!("{} (edited)", draft.title).into();
                 draft.tags = format!("{}, edited", draft.tags).into();
                 session.invoke_save_draft(draft);
+            }
+        });
+    }
+    if let Some(delay) = std::env::var("SEPAL_DEMO_LOCK_AFTER")
+        .ok()
+        .and_then(|ms| ms.parse::<u64>().ok())
+    {
+        let weak = app.as_weak();
+        slint::Timer::single_shot(std::time::Duration::from_millis(delay), move || {
+            if let Some(app) = weak.upgrade() {
+                app.global::<Session>().invoke_lock();
             }
         });
     }

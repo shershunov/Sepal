@@ -12,15 +12,15 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use sepal_core::generator::{self, Options};
 use sepal_core::otp::Otp;
 use sepal_core::{
-    CustomField, DamageReport, Item, ItemId, KdfParams, NewSlot, OpenError, Opened, RekeyError,
-    Vault, store,
+    CustomField, DamageReport, Item, ItemId, KdfParams, OpenError, Opened, RekeyError, RekeyJob,
+    RekeyKeys, Vault, VaultError, store,
 };
 use slint::platform::WindowEvent as SlintEvent;
 use slint::winit_030::WinitWindowAccessor as _;
 use slint::winit_030::winit::event::{ElementState, WindowEvent as WinitEvent};
 use slint::winit_030::winit::keyboard::ModifiersState;
 use slint::{ComponentHandle as _, Model as _, ModelRc, SharedString, Timer, TimerMode, VecModel};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize as _, Zeroizing};
 
 use crate::clipboard::Clipboard;
 use crate::os::dialog::{self, Filter as FileFilter};
@@ -29,8 +29,8 @@ use crate::settings::{self, Settings};
 use crate::transfer;
 use crate::view::{self, Filter};
 use crate::{
-    AppWindow, BackupRow, Detail, Draft, FieldRow, GenOptions, ItemRow, PaletteRow, SchemeRow,
-    Screen, Session, SideEntry, TextClip, Theme, WindowCtl,
+    AppWindow, Backdrop, BackupRow, Detail, Draft, FieldRow, GenOptions, ItemRow, PaletteRow,
+    SchemeRow, Screen, Session, SideEntry, TextClip, Theme, WindowCtl,
 };
 
 mod text {
@@ -144,6 +144,25 @@ impl State {
 
     fn selected_item(&self) -> Option<&Item> {
         self.vault.as_ref()?.item(self.selected?)
+    }
+}
+
+/// The Argon2 part of a master password change. It runs on a different thread.
+struct PasswordChange {
+    job: RekeyJob,
+    current: Zeroizing<String>,
+    new: Zeroizing<String>,
+    /// The change keeps the master password and applies only the selected cost.
+    only_protection: bool,
+}
+
+impl PasswordChange {
+    /// Runs Argon2. The two passwords clear their memory when the call returns.
+    fn run(self) -> RekeyKeys {
+        let Self {
+            job, current, new, ..
+        } = self;
+        job.run(current.as_bytes(), new.as_bytes())
     }
 }
 
@@ -778,10 +797,13 @@ impl Controller {
             let mut state = self.state.borrow_mut();
             state.save_retry = None;
             state.vault = None;
+            // A tag filter holds the name of the tag.
+            state.filter = None;
             state.selected = None;
             state.visible.clear();
             state.hide();
-            state.query.clear();
+            state.query.zeroize();
+            state.toast_until = None;
             state.clipboard.clear();
             state.stamp = None;
             state.palette.clear();
@@ -799,12 +821,15 @@ impl Controller {
         if let Some(app) = self.app() {
             let session = app.global::<Session>();
             session.set_detail(Detail::default());
+            session.set_otp_code(SharedString::new());
+            session.set_otp_remaining(0);
             session.set_draft(Draft::default());
             session.set_editing(false);
             session.set_generator_open(false);
             session.set_generated(SharedString::new());
             session.set_confirm_delete(false);
             session.set_palette_open(false);
+            session.set_palette_query(SharedString::new());
             session.set_confirm_export(false);
             session.set_confirm_restore(-1);
             session.set_keepass_open(false);
@@ -813,16 +838,37 @@ impl Controller {
             session.set_password_error(SharedString::new());
             session.set_backups(ModelRc::default());
             session.set_query(SharedString::new());
+            session.set_filter(Filter::All.id().into());
+            session.set_filter_title(Filter::All.title().into());
+            // The message of a copied extra field has the name of the field.
+            session.set_toast(SharedString::new());
             session.set_report(SharedString::new());
             session.set_report_backups(false);
             session.set_unlock_error(SharedString::new());
             session.set_can_restore(false);
         }
         self.show_start_screen();
+        self.remove_vault_views();
         if lost && let Some(app) = self.app() {
             app.global::<Session>()
                 .set_unlock_note(text::SAVE_LOST.into());
         }
+    }
+
+    /// Removes the views of the vault before the next frame. Slint removes the views of an `if`
+    /// only at an input event or a frame. A minimized window gets no frames. Until then, the fields
+    /// of an open form keep their text and their undo history. A pointer exit makes Slint update
+    /// the views. The timer sends it after the current event, outside of its handlers.
+    fn remove_vault_views(&self) {
+        let app = self.app.clone();
+        Timer::single_shot(Duration::ZERO, move || {
+            if let Some(app) = app.upgrade() {
+                // The window always accepts a pointer exit, so the result has no use.
+                let _ = app
+                    .window()
+                    .dispatch_event_with_result(SlintEvent::PointerExited);
+            }
+        });
     }
 
     fn refresh_all(&self) {
@@ -1012,6 +1058,7 @@ impl Controller {
         let Some(item) = state.selected_item() else {
             session.set_detail(Detail::default());
             self.detail_fields.set_vec(Vec::new());
+            self.refresh_otp();
             return;
         };
         self.detail_fields.set_vec(
@@ -1800,9 +1847,22 @@ impl Controller {
 
     /// Changes the master password, the cost of the key derivation, or the two. The current
     /// password must open a key slot. Thus a person at an open vault cannot replace the password.
-    /// Argon2 runs on a different thread for the check and for the new key slot.
+    /// Argon2 runs on a different thread. That thread gets no key of the vault.
     fn change_password(&self, current: &str, new: &str, repeat: &str) {
-        let Some(app) = self.app() else { return };
+        let Some(change) = self.start_change(current, new, repeat) else {
+            return;
+        };
+        let only_protection = change.only_protection;
+        std::thread::spawn(move || {
+            let keys = change.run();
+            later(move |controller| controller.finish_change(keys, only_protection));
+        });
+    }
+
+    /// Checks the fields of a change and returns its Argon2 part. Returns `None` after an error
+    /// message, while another slow task runs, and without an open vault.
+    fn start_change(&self, current: &str, new: &str, repeat: &str) -> Option<PasswordChange> {
+        let app = self.app()?;
         let session = app.global::<Session>();
         let kdf = if session.get_cost() == 1 {
             KdfParams::STRONG
@@ -1832,47 +1892,53 @@ impl Controller {
         };
         if let Some(error) = error {
             session.set_password_error(error.into());
-            return;
+            return None;
         }
         if self.state.borrow().busy {
-            return;
+            return None;
         }
-        let Some(rekey) = self.state.borrow().vault.as_ref().map(Vault::rekey) else {
-            return;
-        };
+        let job = self.state.borrow().vault.as_ref()?.rekey(kdf);
         session.set_password_error(SharedString::new());
         let current = Zeroizing::new(current.to_owned());
-        let password = Zeroizing::new(if only_protection { &*current } else { new }.to_owned());
+        let new = if only_protection {
+            current.clone()
+        } else {
+            Zeroizing::new(new.to_owned())
+        };
         self.set_busy(true);
-        std::thread::spawn(move || {
-            let result = rekey.run(current.as_bytes(), password.as_bytes(), kdf);
-            later(move |controller| controller.finish_change(result, only_protection));
-        });
+        Some(PasswordChange {
+            job,
+            current,
+            new,
+            only_protection,
+        })
     }
 
-    fn finish_change(&self, result: Result<NewSlot, RekeyError>, only_protection: bool) {
+    /// Applies the result of a change. A lock during the change drops the vault, and a vault that
+    /// opens again rejects the result. The keys of the result clear their memory on drop.
+    fn finish_change(&self, keys: RekeyKeys, only_protection: bool) {
         self.set_busy(false);
-        let Some(app) = self.app() else { return };
-        let session = app.global::<Session>();
-        let slot = match result {
-            Ok(slot) => slot,
-            Err(error) => {
-                let message = match error {
-                    RekeyError::WrongPassword => text::WRONG_CURRENT,
-                    RekeyError::Vault(sepal_core::VaultError::Random) => text::RANDOM,
-                    RekeyError::Vault(_) => text::CHANGE_FAILED,
-                };
-                session.set_password_error(message.into());
-                return;
-            }
-        };
-        let used = self
+        let Some(result) = self
             .state
             .borrow_mut()
             .vault
             .as_mut()
-            .is_some_and(|vault| vault.use_slot(slot));
-        if !used {
+            .map(|vault| vault.finish_rekey(keys))
+        else {
+            return;
+        };
+        let Some(app) = self.app() else { return };
+        let session = app.global::<Session>();
+        if let Err(error) = result {
+            let message = match error {
+                RekeyError::WrongPassword => text::WRONG_CURRENT,
+                RekeyError::Vault(VaultError::Random) => text::RANDOM,
+                RekeyError::Vault(_) => text::CHANGE_FAILED,
+                // The vault locked and opened again during the change. The change does not
+                // apply, and the user gets no message.
+                RekeyError::Expired => return,
+            };
+            session.set_password_error(message.into());
             return;
         }
         session.set_password_done(session.get_password_done() + 1);
@@ -1992,6 +2058,10 @@ impl Controller {
 
 pub(crate) fn connect(app: &AppWindow, settings: Settings) {
     app.global::<Theme>().set_key_hints(settings.key_hints);
+    app.global::<Backdrop>()
+        .on_render(|width, height, center_x, center_y, scale| {
+            crate::backdrop::render(width, height, center_x, center_y, scale)
+        });
     let session = app.global::<Session>();
     session.set_version(env!("CARGO_PKG_VERSION").into());
     session.set_group_by_tag(settings.group_by_tag);
@@ -2435,7 +2505,15 @@ pub(crate) fn window_handle(app: &AppWindow) -> isize {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
+    use slint::Rgb8Pixel;
+    use slint::platform::software_renderer::{RepaintBufferType, SoftwareRenderer};
+    use slint::platform::{Key, Platform, Renderer, WindowAdapter};
+    use slint::{PhysicalSize, PlatformError, Window, WindowSize};
+
     use super::*;
+    use crate::os::memory::{Needle, find_in_memory};
 
     #[test]
     fn selection_gives_the_range_between_the_two_ends() {
@@ -2489,5 +2567,531 @@ mod tests {
         assert!(note.ends_with("Restore a backup."), "{note}");
         let (note, _) = report_note(&lost, false).unwrap();
         assert!(!note.contains("backup"), "{note}");
+    }
+
+    const TEST_KDF: KdfParams = KdfParams {
+        memory_kib: 64,
+        iterations: 1,
+        parallelism: 1,
+    };
+    const MASTER: &str = "test master password";
+
+    /// A window without a screen. Its frames go to memory. It implements the internal trait of
+    /// Slint, as the window of winit does. Only then Slint keeps the text of a field for the input
+    /// method.
+    struct TestWindow {
+        window: Window,
+        renderer: SoftwareRenderer,
+        size: Cell<PhysicalSize>,
+    }
+
+    impl WindowAdapter for TestWindow {
+        fn window(&self) -> &Window {
+            &self.window
+        }
+
+        fn renderer(&self) -> &dyn Renderer {
+            &self.renderer
+        }
+
+        fn size(&self) -> PhysicalSize {
+            self.size.get()
+        }
+
+        fn set_size(&self, size: WindowSize) {
+            let scale = self.window.scale_factor();
+            self.size.set(size.to_physical(scale));
+            self.window.dispatch_event(SlintEvent::Resized {
+                size: size.to_logical(scale),
+            });
+        }
+
+        fn internal(
+            &self,
+            _: i_slint_core::InternalToken,
+        ) -> Option<&dyn i_slint_core::window::WindowAdapterInternal> {
+            Some(self)
+        }
+    }
+
+    impl i_slint_core::window::WindowAdapterInternal for TestWindow {}
+
+    struct TestPlatform(Rc<TestWindow>);
+
+    impl Platform for TestPlatform {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    /// Starts the window and the controller of a test on the thread of the test. The test stops the
+    /// timer of the controller, so the idle time of the computer cannot lock the vault.
+    fn start() -> (AppWindow, Rc<TestWindow>) {
+        let window = Rc::new_cyclic(|adapter: &std::rc::Weak<TestWindow>| TestWindow {
+            window: Window::new(adapter.clone()),
+            // Each frame draws the whole window into a new buffer.
+            renderer: SoftwareRenderer::new_with_repaint_buffer_type(RepaintBufferType::NewBuffer),
+            size: Cell::default(),
+        });
+        slint::platform::set_platform(Box::new(TestPlatform(window.clone()))).unwrap();
+        let app = AppWindow::new().unwrap();
+        crate::theme::apply(&app, crate::theme::DEFAULT_SCHEME);
+        connect(
+            &app,
+            Settings {
+                lock_minutes: 0,
+                ..Settings::default()
+            },
+        );
+        controller().timer.stop();
+        // A test never opens a file dialog of Windows.
+        let session = app.global::<Session>();
+        session.on_browse_open(|| {});
+        session.on_browse_create(|| {});
+        session.on_restore_from_backup(|| {});
+        session.on_import(|| {});
+        session.on_export(|| {});
+        app.show().unwrap();
+        app.window().set_size(PhysicalSize::new(1100, 720));
+        frame(&window);
+        (app, window)
+    }
+
+    fn controller() -> Rc<Controller> {
+        CONTROLLER.with_borrow(Clone::clone).unwrap()
+    }
+
+    /// Runs the timers and the change handlers of Slint, as the event loop does before a frame.
+    fn turn() {
+        slint::platform::update_timers_and_animations();
+    }
+
+    /// Runs one turn of the event loop and draws a frame. The frame builds and removes the views
+    /// of the `if` elements. Returns the pixels in rows of the window width.
+    fn frame(window: &TestWindow) -> Vec<Rgb8Pixel> {
+        turn();
+        let size = window.size.get();
+        let width = usize::try_from(size.width).unwrap();
+        let height = usize::try_from(size.height).unwrap();
+        let mut pixels = vec![Rgb8Pixel::default(); width * height];
+        window.renderer.render(&mut pixels, width);
+        pixels
+    }
+
+    fn brightness(pixels: &[Rgb8Pixel], window: &TestWindow, x: usize, y: usize) -> u32 {
+        let width = usize::try_from(window.size.get().width).unwrap();
+        let pixel = pixels[y * width + x];
+        u32::from(pixel.r) + u32::from(pixel.g) + u32::from(pixel.b)
+    }
+
+    fn press(app: &AppWindow, text: impl Into<SharedString>) {
+        let text = text.into();
+        app.window()
+            .dispatch_event(SlintEvent::KeyPressed { text: text.clone() });
+        app.window()
+            .dispatch_event(SlintEvent::KeyReleased { text });
+    }
+
+    fn press_with_control(app: &AppWindow, key: impl Into<SharedString>) {
+        app.window().dispatch_event(SlintEvent::KeyPressed {
+            text: Key::Control.into(),
+        });
+        press(app, key);
+        app.window().dispatch_event(SlintEvent::KeyReleased {
+            text: Key::Control.into(),
+        });
+    }
+
+    fn type_text(app: &AppWindow, text: &str) {
+        for character in text.chars() {
+            press(app, &*character.encode_utf8(&mut [0; 4]));
+        }
+    }
+
+    /// A random text for a test secret. Uppercase letters alone also make a valid setup key.
+    fn secret(length: usize, letters_and_digits: bool) -> Zeroizing<String> {
+        generator::generate(&Options {
+            length,
+            lowercase: letters_and_digits,
+            uppercase: true,
+            digits: letters_and_digits,
+            symbols: false,
+            avoid_similar: false,
+        })
+        .unwrap()
+    }
+
+    /// Opens a vault in memory with the items. With `path`, a lock shows the unlock view.
+    fn open(items: Vec<Item>, path: Option<PathBuf>) -> Vec<ItemId> {
+        let mut vault = Vault::create("Test", MASTER.as_bytes(), TEST_KDF).unwrap();
+        let ids = items
+            .into_iter()
+            .map(|item| vault.add(item).unwrap())
+            .collect();
+        let controller = controller();
+        {
+            let mut state = controller.state.borrow_mut();
+            state.vault = Some(vault);
+            state.path = path;
+        }
+        controller.enter_vault();
+        ids
+    }
+
+    fn titled(title: &str) -> Item {
+        let mut item = Item::default();
+        title.clone_into(&mut item.title);
+        item
+    }
+
+    fn with_setup_key() -> Item {
+        let mut item = titled("Mail");
+        "JBSWY3DPEHPK3PXP".clone_into(&mut item.otp);
+        item
+    }
+
+    fn a_path_without_a_file() -> PathBuf {
+        std::env::temp_dir().join(format!("sepal-no-file-{}.sepal", std::process::id()))
+    }
+
+    /// Asserts that the process memory holds each needle after the test dropped its own copies.
+    /// Thus the later check cannot pass only because the secret never reached the user interface.
+    fn assert_held(needles: &[Needle]) {
+        let mut found = find_in_memory(needles);
+        found.sort_unstable();
+        assert_eq!(found, (0..needles.len()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn lock_clears_the_one_time_code() {
+        let (app, _window) = start();
+        let ids = open(vec![with_setup_key()], None);
+        let controller = controller();
+        controller.select(ids.first().copied());
+        let session = app.global::<Session>();
+        assert_ne!(session.get_otp_code(), "");
+        assert_ne!(session.get_otp_remaining(), 0);
+        controller.lock();
+        assert_eq!(session.get_otp_code(), "");
+        assert_eq!(session.get_otp_remaining(), 0);
+    }
+
+    #[test]
+    fn a_closed_item_keeps_no_one_time_code() {
+        let (app, _window) = start();
+        let ids = open(vec![with_setup_key()], None);
+        let controller = controller();
+        controller.select(ids.first().copied());
+        let session = app.global::<Session>();
+        assert_ne!(session.get_otp_code(), "");
+        controller.select(None);
+        assert_eq!(session.get_otp_code(), "");
+        assert_eq!(session.get_otp_remaining(), 0);
+    }
+
+    #[test]
+    fn a_lock_leaves_no_copy_of_an_open_form() {
+        let (app, window) = start();
+        let password = secret(32, true);
+        let typed = secret(28, true);
+        let setup_key = secret(32, false);
+        let hidden = secret(24, true);
+        let needles = [&password, &typed, &setup_key, &hidden].map(|text| Needle::new(text));
+        let mut item = titled("Mail");
+        password.as_str().clone_into(&mut item.password);
+        setup_key.as_str().clone_into(&mut item.otp);
+        let mut field = CustomField::default();
+        "Recovery codes".clone_into(&mut field.name);
+        hidden.as_str().clone_into(&mut field.value);
+        field.hidden = true;
+        item.fields.push(field);
+        let ids = open(vec![item], Some(a_path_without_a_file()));
+        let controller = controller();
+        controller.select(ids.first().copied());
+        controller.edit_item();
+        frame(&window);
+        // The form focuses the title. Two tabs move the focus to the password field.
+        press(&app, Key::Tab);
+        press(&app, Key::Tab);
+        type_text(&app, &typed);
+        frame(&window);
+        drop((password, typed, setup_key, hidden));
+        assert_held(&needles);
+        controller.lock();
+        // A minimized window gets no frames, so the test runs only the timers.
+        turn();
+        assert_eq!(find_in_memory(&needles), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn a_closed_form_leaves_no_copy_of_the_typed_text() {
+        let (app, window) = start();
+        let typed = secret(28, true);
+        let needles = [Needle::new(&typed)];
+        let ids = open(vec![titled("Mail")], None);
+        let controller = controller();
+        controller.select(ids.first().copied());
+        controller.edit_item();
+        frame(&window);
+        press(&app, Key::Tab);
+        press(&app, Key::Tab);
+        type_text(&app, &typed);
+        frame(&window);
+        drop(typed);
+        assert_held(&needles);
+        press(&app, Key::Escape);
+        frame(&window);
+        assert!(!app.global::<Session>().get_editing());
+        assert_eq!(find_in_memory(&needles), Vec::<usize>::new());
+        // The window has the focus again, so its shortcuts work.
+        press_with_control(&app, "n");
+        assert!(app.global::<Session>().get_editing());
+    }
+
+    #[test]
+    fn an_unlock_with_the_button_leaves_no_copy_of_the_password() {
+        let (app, window) = start();
+        let typed = secret(28, true);
+        let needles = [Needle::new(&typed)];
+        let controller = controller();
+        controller.state.borrow_mut().path = Some(a_path_without_a_file());
+        controller.show_start_screen();
+        // The test checks the view. The real handler starts a thread.
+        let unlocked = Rc::new(Cell::new(false));
+        let flag = unlocked.clone();
+        app.global::<Session>().on_unlock(move |_| flag.set(true));
+        frame(&window);
+        type_text(&app, &typed);
+        frame(&window);
+        drop(typed);
+        assert_held(&needles);
+        // Two tabs move the focus past the show button of the field to the Unlock button.
+        press(&app, Key::Tab);
+        press(&app, Key::Tab);
+        press(&app, " ");
+        frame(&window);
+        assert!(unlocked.get());
+        assert_eq!(find_in_memory(&needles), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn a_create_with_the_button_leaves_no_copy_of_the_password() {
+        let (app, window) = start();
+        let typed = secret(28, true);
+        let needles = [Needle::new(&typed)];
+        let session = app.global::<Session>();
+        session.invoke_show_create();
+        // The test checks the view. The real handler starts a thread.
+        let created = Rc::new(Cell::new(false));
+        let flag = created.clone();
+        session.on_create(move |_, _| flag.set(true));
+        frame(&window);
+        type_text(&app, &typed);
+        // Two tabs move the focus past the show button to the field of the repeated password.
+        press(&app, Key::Tab);
+        press(&app, Key::Tab);
+        type_text(&app, &typed);
+        frame(&window);
+        drop(typed);
+        assert_held(&needles);
+        // Three tabs move the focus past the show button and the Cancel button to Create.
+        press(&app, Key::Tab);
+        press(&app, Key::Tab);
+        press(&app, Key::Tab);
+        press(&app, " ");
+        frame(&window);
+        assert!(created.get());
+        assert_eq!(find_in_memory(&needles), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn a_cancelled_create_leaves_no_copy_of_the_password() {
+        let (app, window) = start();
+        let typed = secret(28, true);
+        let needles = [Needle::new(&typed)];
+        let session = app.global::<Session>();
+        session.invoke_show_create();
+        frame(&window);
+        type_text(&app, &typed);
+        // Two tabs move the focus past the show button to the field of the repeated password.
+        press(&app, Key::Tab);
+        press(&app, Key::Tab);
+        type_text(&app, &typed);
+        frame(&window);
+        drop(typed);
+        assert_held(&needles);
+        // Two tabs move the focus past the show button to Cancel.
+        press(&app, Key::Tab);
+        press(&app, Key::Tab);
+        press(&app, " ");
+        frame(&window);
+        assert_eq!(session.get_screen(), Screen::Welcome);
+        assert_eq!(find_in_memory(&needles), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn a_finished_password_change_leaves_no_copy_of_a_cleared_field() {
+        let (app, window) = start();
+        let typed = secret(28, true);
+        let needles = [Needle::new(&typed)];
+        open(vec![titled("Mail")], None);
+        press_with_control(&app, "f");
+        frame(&window);
+        type_text(&app, &typed);
+        frame(&window);
+        // The focus leaves the field, and then the field loses its text. The password fields of
+        // the settings do the same after a click on Change master password.
+        press(&app, Key::Tab);
+        let session = app.global::<Session>();
+        session.set_query(SharedString::new());
+        session.invoke_search(SharedString::new());
+        drop(typed);
+        turn();
+        assert_held(&needles);
+        session.set_password_done(session.get_password_done() + 1);
+        frame(&window);
+        assert_eq!(find_in_memory(&needles), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn the_generator_dims_the_whole_window() {
+        let (app, window) = start();
+        let ids = open(vec![titled("Mail")], None);
+        let controller = controller();
+        controller.select(ids.first().copied());
+        controller.edit_item();
+        // A point of the sidebar and the top left corner of the window, outside the item form.
+        let points = [(120, 400), (2, 2)];
+        let form = frame(&window);
+        app.global::<Session>().set_generator_open(true);
+        let dialog = frame(&window);
+        for (x, y) in points {
+            let before = brightness(&form, &window, x, y);
+            let after = brightness(&dialog, &window, x, y);
+            assert!(after < before, "({x}, {y}): {before} before, {after} after");
+        }
+    }
+
+    #[test]
+    fn the_generated_password_goes_to_the_form() {
+        let (app, window) = start();
+        let ids = open(vec![titled("Mail")], None);
+        let controller = controller();
+        controller.select(ids.first().copied());
+        controller.edit_item();
+        frame(&window);
+        let session = app.global::<Session>();
+        session.set_generator_open(true);
+        frame(&window);
+        let generated = session.get_generated();
+        assert_ne!(generated, "");
+        // The action of the button Use password.
+        session.set_generator_open(false);
+        session.set_generated_used(session.get_generated_used() + 1);
+        frame(&window);
+        assert_eq!(session.get_generated(), "");
+        // A one-line field does not pass Ctrl+Enter to the form. The notes field passes it. Six
+        // tabs move the focus from the password field past its two buttons and three fields to the
+        // notes.
+        for _ in 0..6 {
+            press(&app, Key::Tab);
+        }
+        press_with_control(&app, Key::Return);
+        frame(&window);
+        assert!(!session.get_editing());
+        let state = controller.state.borrow();
+        assert_eq!(state.selected_item().unwrap().password, generated.as_str());
+    }
+
+    #[test]
+    fn a_lock_leaves_no_copy_of_the_tag_filter() {
+        let (app, window) = start();
+        let tag = secret(16, true);
+        let needles = [Needle::new(&tag)];
+        let mut item = titled("Mail");
+        item.tags = vec![tag.to_string()];
+        open(vec![item], Some(a_path_without_a_file()));
+        app.global::<Session>()
+            .invoke_set_filter(format!("tag:{}", tag.as_str()).into());
+        frame(&window);
+        drop(tag);
+        assert_held(&needles);
+        controller().lock();
+        turn();
+        assert_eq!(find_in_memory(&needles), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn lock_clears_the_message_of_a_copied_field() {
+        let (app, _window) = start();
+        open(vec![titled("Mail")], None);
+        let controller = controller();
+        controller.toast("Recovery codes copied");
+        controller.lock();
+        assert_eq!(app.global::<Session>().get_toast(), "");
+    }
+
+    #[test]
+    fn a_lock_leaves_no_copy_of_the_search() {
+        let (app, window) = start();
+        let search = secret(24, true);
+        let palette = secret(24, true);
+        let needles = [Needle::new(&search), Needle::new(&palette)];
+        open(vec![titled("Mail")], Some(a_path_without_a_file()));
+        press_with_control(&app, "f");
+        frame(&window);
+        type_text(&app, &search);
+        frame(&window);
+        app.global::<Session>()
+            .set_palette_query(palette.as_str().into());
+        drop((search, palette));
+        assert_held(&needles);
+        controller().lock();
+        turn();
+        assert_eq!(find_in_memory(&needles), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn a_change_that_ends_after_a_lock_does_not_apply() {
+        let (app, _window) = start();
+        let folder = std::env::temp_dir().join(format!("sepal-change-{}", std::process::id()));
+        // A failed run can leave the folder. A missing folder is the normal case.
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("Vault.sepal");
+        let mut vault = Vault::create("Test", MASTER.as_bytes(), TEST_KDF).unwrap();
+        store::create(&path, &vault.to_file_bytes().unwrap()).unwrap();
+        let controller = controller();
+        controller.state.borrow_mut().path = Some(path.clone());
+        let unlock = || {
+            let (bytes, stamp) = store::read_with_stamp(&path).unwrap();
+            let opened = Vault::open(&bytes, MASTER.as_bytes()).unwrap();
+            controller.finish_unlock(Ok((opened, stamp)));
+        };
+        unlock();
+        let (early, late) = {
+            let state = controller.state.borrow();
+            let vault = state.vault.as_ref().unwrap();
+            (vault.rekey(TEST_KDF), vault.rekey(TEST_KDF))
+        };
+        controller.lock();
+        // The first result comes during the lock, and the second comes after the next unlock.
+        controller.finish_change(early.run(MASTER.as_bytes(), b"first password"), false);
+        unlock();
+        controller.finish_change(late.run(MASTER.as_bytes(), b"second password"), false);
+        let session = app.global::<Session>();
+        assert_eq!(session.get_password_done(), 0);
+        assert_eq!(session.get_password_error(), "");
+        let bytes = controller
+            .state
+            .borrow_mut()
+            .vault
+            .as_mut()
+            .unwrap()
+            .to_file_bytes()
+            .unwrap();
+        assert!(Vault::open(&bytes, MASTER.as_bytes()).is_ok());
+        assert!(Vault::open(&store::read(&path).unwrap(), MASTER.as_bytes()).is_ok());
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }

@@ -312,54 +312,75 @@ fn save_after_a_repair_gives_a_file_without_damage() {
     assert_eq!(reopened.vault.generation(), 2);
 }
 
+/// Asserts that the file of the vault opens only with `password`.
+fn assert_password(vault: &mut Vault, password: &[u8], other: &[u8]) {
+    let file = vault.to_file_bytes().unwrap();
+    assert!(Vault::open(&file, password).is_ok());
+    assert_eq!(
+        Vault::open(&file, other).err(),
+        Some(OpenError::WrongPassword)
+    );
+}
+
 #[test]
 fn rekey_needs_the_current_master_password() {
     let (file, _) = vault_with_items(1);
-    let vault = Vault::open(&file, PASSWORD).unwrap().vault;
-    let rekey = vault.rekey();
-    assert_eq!(
-        rekey
-            .run(b"almost the password", b"new password", KdfParams::TEST)
-            .err(),
-        Some(RekeyError::WrongPassword)
-    );
-    assert!(
-        rekey
-            .run(PASSWORD, b"new password", KdfParams::TEST)
-            .is_ok()
-    );
+    let mut vault = Vault::open(&file, PASSWORD).unwrap().vault;
+    let keys = vault
+        .rekey(KdfParams::TEST)
+        .run(b"almost the password", b"new password");
+    assert_eq!(vault.finish_rekey(keys), Err(RekeyError::WrongPassword));
+    assert_password(&mut vault, PASSWORD, b"new password");
 }
 
 #[test]
-fn use_slot_keeps_the_slots_for_a_slot_of_another_vault() {
+fn finish_rekey_replaces_the_key_slot() {
+    let (file, items) = vault_with_items(5);
+    let mut vault = Vault::open(&file, PASSWORD).unwrap().vault;
+    let keys = vault.rekey(KdfParams::TEST).run(PASSWORD, b"new password");
+    assert_eq!(vault.finish_rekey(keys), Ok(()));
+    assert_password(&mut vault, b"new password", PASSWORD);
+    let file = vault.to_file_bytes().unwrap();
+    let opened = Vault::open(&file, b"new password").unwrap();
+    assert_eq!(opened.vault.items(), items.as_slice());
+}
+
+#[test]
+fn finish_rekey_rejects_the_keys_of_another_vault() {
     let (file, _) = vault_with_items(1);
     let mut vault = Vault::open(&file, PASSWORD).unwrap().vault;
     let other = Vault::create("Other", PASSWORD, KdfParams::TEST).unwrap();
-    let slot = other
-        .rekey()
-        .run(PASSWORD, b"new password", KdfParams::TEST)
-        .unwrap();
-    assert!(!vault.use_slot(slot));
-    let file = vault.to_file_bytes().unwrap();
-    assert!(Vault::open(&file, PASSWORD).is_ok());
+    let keys = other.rekey(KdfParams::TEST).run(PASSWORD, b"new password");
+    assert_eq!(vault.finish_rekey(keys), Err(RekeyError::Expired));
+    assert_password(&mut vault, PASSWORD, b"new password");
 }
 
 #[test]
-fn use_slot_replaces_the_key_slot() {
-    let (file, items) = vault_with_items(5);
+fn finish_rekey_rejects_a_change_from_an_earlier_open() {
+    // The vault locks during the change and opens again from the same file.
+    let (file, _) = vault_with_items(1);
+    let first = Vault::open(&file, PASSWORD).unwrap().vault;
+    let job = first.rekey(KdfParams::TEST);
+    drop(first);
+    let mut second = Vault::open(&file, PASSWORD).unwrap().vault;
+    let keys = job.run(PASSWORD, b"new password");
+    assert_eq!(second.finish_rekey(keys), Err(RekeyError::Expired));
+    assert_password(&mut second, PASSWORD, b"new password");
+}
+
+#[test]
+fn finish_rekey_rejects_a_change_that_started_before_another_change() {
+    let (file, _) = vault_with_items(1);
     let mut vault = Vault::open(&file, PASSWORD).unwrap().vault;
-    let slot = vault
-        .rekey()
-        .run(PASSWORD, b"new password", KdfParams::TEST)
-        .unwrap();
-    assert!(vault.use_slot(slot));
-    let file = vault.to_file_bytes().unwrap();
-    assert_eq!(
-        Vault::open(&file, PASSWORD).err(),
-        Some(OpenError::WrongPassword)
-    );
-    let opened = Vault::open(&file, b"new password").unwrap();
-    assert_eq!(opened.vault.items(), items.as_slice());
+    let first = vault
+        .rekey(KdfParams::TEST)
+        .run(PASSWORD, b"first password");
+    let second = vault
+        .rekey(KdfParams::TEST)
+        .run(PASSWORD, b"second password");
+    assert_eq!(vault.finish_rekey(first), Ok(()));
+    assert_eq!(vault.finish_rekey(second), Err(RekeyError::Expired));
+    assert_password(&mut vault, b"first password", b"second password");
 }
 
 #[test]

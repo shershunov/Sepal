@@ -1,11 +1,12 @@
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use zeroize::Zeroizing;
 
 use crate::codec::{Reader, put_u16, put_u32, put_u64};
-use crate::crypto::{self, CryptoError, KdfParams, Key, NONCE_LEN};
+use crate::crypto::{self, CryptoError, KdfParams, Key, NONCE_LEN, SALT_LEN};
 use crate::frame::{self, Frame, Kind};
 use crate::header::{self, Header, KeySlot};
 use crate::item::{Item, ItemError, ItemId};
@@ -15,9 +16,14 @@ const FRAME_DOMAIN: &[u8] = b"sepal frame";
 const META_NAME: u16 = 1;
 const MANIFEST_ENTRY_LEN: usize = 16 + 8;
 
+static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(0);
+
 /// An open vault. The data-encryption key stays in memory until the program drops the vault.
 pub struct Vault {
     id: [u8; 16],
+    /// Each `Vault` value of the process has a different number, also when the program opens the
+    /// same file again. A change of the master password applies only to the value that started it.
+    instance: u64,
     generation: u64,
     name: String,
     items: Vec<Item>,
@@ -114,34 +120,54 @@ pub enum VaultError {
 pub enum RekeyError {
     #[error("the current master password is wrong")]
     WrongPassword,
+    /// The keys are from another `Vault` value, or the key slots changed after the change started.
+    #[error("the keys are for another open vault or for other key slots")]
+    Expired,
     #[error(transparent)]
     Vault(#[from] VaultError),
 }
 
-/// The data for a change of the master password. It holds a copy of the key and of the key slots,
-/// so it does not borrow the vault. Argon2 runs in `Rekey::run`. The caller can thus call `run` on
-/// a different thread and give the result to `Vault::use_slot`.
-pub struct Rekey {
-    id: [u8; 16],
-    key: Key,
+/// The Argon2 part of a master password change. It has no key of the vault, so the caller can run
+/// it on a different thread. `Vault::finish_rekey` then checks the current password and encrypts
+/// the data-encryption key with the new one.
+pub struct RekeyJob {
+    instance: u64,
     slots: Vec<KeySlot>,
+    kdf: KdfParams,
 }
 
-impl fmt::Debug for Rekey {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.debug_struct("Rekey").finish_non_exhaustive()
+impl RekeyJob {
+    /// Derives a key from the current password for each key slot. Also derives a key from the new
+    /// password for the new slot. Argon2 runs once for each slot and one more time with the new
+    /// cost.
+    pub fn run(self, current: &[u8], new: &[u8]) -> RekeyKeys {
+        let current_keys = self
+            .slots
+            .iter()
+            .map(|slot| crypto::derive_key(current, &slot.salt, slot.kdf))
+            .collect();
+        let new_key = crypto::random()
+            .and_then(|salt| crypto::derive_key(new, &salt, self.kdf).map(|key| (salt, key)));
+        RekeyKeys {
+            instance: self.instance,
+            slots: self.slots,
+            current: current_keys,
+            new: new_key,
+            kdf: self.kdf,
+        }
     }
 }
 
-impl Rekey {
-    /// Checks the current password against the key slots. Then encrypts the data-encryption key
-    /// with the new password. Argon2 runs for each slot until a slot opens, and one more time with
-    /// the cost `kdf`.
-    pub fn run(&self, current: &[u8], new: &[u8], kdf: KdfParams) -> Result<NewSlot, RekeyError> {
-        check_current(unlock(&self.id, &self.slots, current), &self.key)?;
-        let slot = wrap_key(&self.id, &self.key, new, kdf)?;
-        Ok(NewSlot { id: self.id, slot })
-    }
+/// The keys from the two passwords of a change. Each key clears its memory on drop.
+pub struct RekeyKeys {
+    instance: u64,
+    /// The key slots of the vault at the start of the change.
+    slots: Vec<KeySlot>,
+    /// A key from the current password for each slot, in the order of `slots`.
+    current: Vec<Result<Key, CryptoError>>,
+    /// The salt and the key of the new slot.
+    new: Result<([u8; SALT_LEN], Key), CryptoError>,
+    kdf: KdfParams,
 }
 
 /// Checks the result of the unlock with the current password of a change. If Argon2 gets no
@@ -152,12 +178,6 @@ fn check_current(result: Result<Key, CryptoError>, key: &Key) -> Result<(), Reke
         Ok(_) | Err(CryptoError::Authentication) => Err(RekeyError::WrongPassword),
         Err(error) => Err(RekeyError::Vault(error.into())),
     }
-}
-
-#[derive(Debug)]
-pub struct NewSlot {
-    id: [u8; 16],
-    slot: KeySlot,
 }
 
 impl From<CryptoError> for VaultError {
@@ -216,37 +236,79 @@ fn wrap_key(
 ) -> Result<KeySlot, VaultError> {
     let salt = crypto::random()?;
     let password_key = crypto::derive_key(password, &salt, kdf)?;
+    seal_key(vault_id, key, &password_key, salt, kdf)
+}
+
+/// Encrypts the data-encryption key with a key from a master password.
+fn seal_key(
+    vault_id: &[u8; 16],
+    key: &Key,
+    password_key: &Key,
+    salt: [u8; SALT_LEN],
+    kdf: KdfParams,
+) -> Result<KeySlot, VaultError> {
     let mut slot = KeySlot {
         kdf,
         salt,
         nonce: [0; NONCE_LEN],
         wrapped: [0; crypto::KEY_LEN + crypto::TAG_LEN],
     };
-    let (nonce, wrapped) = crypto::seal(&password_key, &slot.aad(vault_id), key.as_ref())?;
+    let (nonce, wrapped) = crypto::seal(password_key, &slot.aad(vault_id), key.as_ref())?;
     slot.nonce = nonce;
     // The wrapped key always has `KEY_LEN + TAG_LEN` bytes, so this error cannot occur.
     slot.wrapped = wrapped.try_into().map_err(|_| VaultError::Kdf)?;
     Ok(slot)
 }
 
+/// Returns the data-encryption key if the key from a master password opens the slot.
+fn open_slot(vault_id: &[u8; 16], slot: &KeySlot, password_key: &Key) -> Option<Key> {
+    let plain = crypto::open(
+        password_key,
+        &slot.nonce,
+        &slot.aad(vault_id),
+        &slot.wrapped,
+    )
+    .ok()?;
+    let mut key = Zeroizing::new([0; crypto::KEY_LEN]);
+    if plain.len() != key.len() {
+        return None;
+    }
+    key.copy_from_slice(&plain);
+    Some(key)
+}
+
 /// Returns the data-encryption key from the first slot that the password opens.
 fn unlock(vault_id: &[u8; 16], slots: &[KeySlot], password: &[u8]) -> Result<Key, CryptoError> {
     let mut last_error = CryptoError::Authentication;
     for slot in slots {
-        let password_key = match crypto::derive_key(password, &slot.salt, slot.kdf) {
-            Ok(key) => key,
-            Err(error) => {
-                last_error = error;
-                continue;
+        match crypto::derive_key(password, &slot.salt, slot.kdf) {
+            Ok(password_key) => {
+                if let Some(key) = open_slot(vault_id, slot, &password_key) {
+                    return Ok(key);
+                }
             }
-        };
-        let aad = slot.aad(vault_id);
-        if let Ok(plain) = crypto::open(&password_key, &slot.nonce, &aad, &slot.wrapped) {
-            let mut key = Zeroizing::new([0; crypto::KEY_LEN]);
-            if plain.len() == key.len() {
-                key.copy_from_slice(&plain);
-                return Ok(key);
+            Err(error) => last_error = error,
+        }
+    }
+    Err(last_error)
+}
+
+/// `password_keys` has one entry for each slot, in the same order. Returns the data-encryption key
+/// from the first slot that opens with its key.
+fn unlock_with_keys(
+    vault_id: &[u8; 16],
+    slots: &[KeySlot],
+    password_keys: &[Result<Key, CryptoError>],
+) -> Result<Key, CryptoError> {
+    let mut last_error = CryptoError::Authentication;
+    for (slot, password_key) in slots.iter().zip(password_keys) {
+        match password_key {
+            Ok(password_key) => {
+                if let Some(key) = open_slot(vault_id, slot, password_key) {
+                    return Ok(key);
+                }
             }
+            Err(error) => last_error = error.clone(),
         }
     }
     Err(last_error)
@@ -363,6 +425,7 @@ impl Vault {
         let slot = wrap_key(&id, &key, password, kdf)?;
         Ok(Self {
             id,
+            instance: NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed),
             generation: 0,
             name: name.to_owned(),
             items: Vec::new(),
@@ -431,6 +494,7 @@ impl Vault {
 
         let vault = Self {
             id: header.vault_id,
+            instance: NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed),
             generation: header.generation,
             name: content.name.take().unwrap_or_default(),
             items: std::mem::take(&mut content.items),
@@ -529,24 +593,33 @@ impl Vault {
         Ok(out)
     }
 
-    /// Returns the data for a change of the master password. The vault stays as it is until
-    /// `use_slot` gets the result.
-    pub fn rekey(&self) -> Rekey {
-        Rekey {
-            id: self.id,
-            key: self.key.clone(),
+    /// Starts a change of the master password, the cost `kdf`, or the two. The vault stays as it
+    /// is until `finish_rekey` gets the result of the job.
+    pub fn rekey(&self, kdf: KdfParams) -> RekeyJob {
+        RekeyJob {
+            instance: self.instance,
             slots: self.slots.clone(),
+            kdf,
         }
     }
 
-    /// Replaces the key slots with the slot of a finished change. Returns false and keeps the
-    /// slots if the new slot is for another vault.
-    pub fn use_slot(&mut self, slot: NewSlot) -> bool {
-        if slot.id != self.id {
-            return false;
+    /// Checks the current password of a change. Then replaces the key slots with one slot for the
+    /// new password. After an error, the vault keeps its slots.
+    pub fn finish_rekey(&mut self, keys: RekeyKeys) -> Result<(), RekeyError> {
+        if keys.instance != self.instance || keys.slots != self.slots {
+            return Err(RekeyError::Expired);
         }
-        self.slots = vec![slot.slot];
-        true
+        check_current(
+            unlock_with_keys(&self.id, &self.slots, &keys.current),
+            &self.key,
+        )?;
+        let (salt, password_key) = keys
+            .new
+            .as_ref()
+            .map_err(|error| VaultError::from(error.clone()))?;
+        let slot = seal_key(&self.id, &self.key, password_key, *salt, keys.kdf)?;
+        self.slots = vec![slot];
+        Ok(())
     }
 
     pub fn kdf(&self) -> Option<KdfParams> {

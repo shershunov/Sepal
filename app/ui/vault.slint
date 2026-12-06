@@ -1,6 +1,6 @@
 import { Motion, Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Button, Field, FocusRing, FormRow, Icon, KeyFocus, Line, Scroll, SearchField, Slider, SwitchRow, Tag, TextArea, TipAnchor } from "widgets.slint";
+import { BrandMark, Button, Field, FocusRing, FormRow, Icon, KeyFocus, Line, Scroll, SearchField, Slider, SwitchRow, Tag, TextArea, TipAnchor } from "widgets.slint";
 import { DragArea, WindowControls } from "frame.slint";
 import { PasswordField } from "unlock.slint";
 import { SettingsView } from "settings.slint";
@@ -157,34 +157,6 @@ component SideRow inherits Rectangle {
     }
 }
 
-// The app icon without its tile and without its dim dots. The grid has 4 columns and 5 rows.
-// Whole pixels keep a 1 px gap between the dots. A fractional size merges them at 100 %.
-component BrandMark inherits Rectangle {
-    property <length> pitch: 4px;
-    property <length> dot: 3px;
-    width: 16px;
-    height: 20px;
-    for cell in [
-        { col: 1, row: 0, accent: false },
-        { col: 2, row: 0, accent: false },
-        { col: 3, row: 0, accent: false },
-        { col: 0, row: 1, accent: false },
-        { col: 1, row: 2, accent: false },
-        { col: 2, row: 2, accent: true },
-        { col: 3, row: 3, accent: false },
-        { col: 0, row: 4, accent: false },
-        { col: 1, row: 4, accent: false },
-        { col: 2, row: 4, accent: false },
-    ]: Rectangle {
-        x: cell.col * root.pitch;
-        y: cell.row * root.pitch;
-        width: root.dot;
-        height: root.dot;
-        border-radius: root.dot / 2;
-        background: cell.accent ? Theme.p.accent : Theme.p.text-primary;
-    }
-}
-
 export component Sidebar inherits Rectangle {
     width: Theme.sidebar-width;
     VerticalLayout {
@@ -197,7 +169,10 @@ export component Sidebar inherits Rectangle {
                 spacing: 10px;
                 Rectangle {
                     width: 16px;
-                    BrandMark { }
+                    BrandMark {
+                        width: 16px;
+                        height: 20px;
+                    }
                 }
                 Line {
                     line: parent.height;
@@ -942,15 +917,19 @@ component DialogCard inherits Rectangle {
     }
 }
 
-component GeneratorDialog inherits Rectangle {
-    callback used(string);
-    callback closed();
+// The window shows this dialog, as it shows the other dialogs, so its scrim covers the whole
+// window. The item form takes the password when `Session.generated-used` increases.
+export component GeneratorDialog inherits Rectangle {
     init => {
         Session.generate(Session.gen);
     }
+    function close() {
+        Session.generator-open = false;
+        Session.generated = "";
+    }
     Scrim {
         dismissed => {
-            root.closed();
+            root.close();
         }
     }
     DialogCard {
@@ -1067,7 +1046,7 @@ component GeneratorDialog inherits Rectangle {
                 kind: "ghost";
                 text: VaultText.cancel;
                 clicked => {
-                    root.closed();
+                    root.close();
                 }
             }
             Button {
@@ -1075,7 +1054,8 @@ component GeneratorDialog inherits Rectangle {
                 text: VaultText.use-password;
                 enabled: Session.generated != "";
                 clicked => {
-                    root.used(Session.generated);
+                    Session.generator-open = false;
+                    Session.generated-used += 1;
                 }
             }
         }
@@ -1618,16 +1598,10 @@ export component FormView inherits Rectangle {
             password.focus-input();
         }
     }
-    if Session.generator-open: GeneratorDialog {
-        used(value) => {
-            password.text = value;
-            Session.generator-open = false;
-            Session.generated = "";
-        }
-        closed => {
-            Session.generator-open = false;
-            Session.generated = "";
-        }
+    property <int> generated-used: Session.generated-used;
+    changed generated-used => {
+        password.text = Session.generated;
+        Session.generated = "";
     }
     }
 }

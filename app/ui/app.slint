@@ -1,14 +1,14 @@
 import { Motion, Palette, Theme } from "theme.slint";
-import { BackupRow, Choice, Detail, Draft, FieldRow, GenOptions, ItemRow, PaletteRow, SchemeRow, Screen, Session, SideEntry, WindowCtl } from "globals.slint";
+import { Backdrop, BackupRow, Choice, Detail, Draft, FieldRow, GenOptions, ItemRow, PaletteRow, SchemeRow, Screen, Session, SideEntry, WindowCtl } from "globals.slint";
 import { ResizeFrame, TitleBar } from "frame.slint";
 import { CreateView, UnlockView, WelcomeView } from "unlock.slint";
-import { DeleteDialog, ExportDialog, KeePassDialog, Sidebar, WorkArea } from "vault.slint";
+import { DeleteDialog, ExportDialog, GeneratorDialog, KeePassDialog, Sidebar, WorkArea } from "vault.slint";
 import { PaletteDialog } from "palette.slint";
 import { RestoreDialog } from "settings.slint";
 import { Palette as LibraryPalette } from "std-widgets.slint";
 import { TextClip, Tip, TooltipLayer } from "widgets.slint";
 
-export { BackupRow, Choice, Detail, Draft, FieldRow, GenOptions, ItemRow, Palette, PaletteRow, SchemeRow, Screen, Session, SideEntry, TextClip, Theme, WindowCtl }
+export { Backdrop, BackupRow, Choice, Detail, Draft, FieldRow, GenOptions, ItemRow, Palette, PaletteRow, SchemeRow, Screen, Session, SideEntry, TextClip, Theme, WindowCtl }
 
 export component AppWindow inherits Window {
     title: "Sepal";
@@ -47,6 +47,12 @@ export component AppWindow inherits Window {
     property <Screen> screen: Session.screen;
     changed screen => {
         Tip.text = "";
+        // If the user cancels the create view, the copy for the input method can keep a password.
+        // The unlock view and the create view focus their own empty field, and that focus also
+        // replaces the copy.
+        if self.screen == Screen.welcome {
+            root.forget-input();
+        }
         if self.screen == Screen.vault {
             keys.focus();
         }
@@ -62,10 +68,33 @@ export component AppWindow inherits Window {
     changed settings-open => {
         root.restore-keys();
     }
+    // After a change of the master password, the settings clear their password fields. The copy
+    // for the input method can still hold one of the passwords.
+    property <int> password-done: Session.password-done;
+    changed password-done => {
+        root.restore-keys();
+    }
     function restore-keys() {
         if Session.screen == Screen.vault && !root.dialog-open {
+            root.forget-input();
             keys.focus();
         }
+    }
+
+    // For the input method, Slint keeps a copy of the text in the last focused field. The copy
+    // stays after the field loses the focus or leaves the view. A focus on this empty field
+    // replaces the copy. Thus a closed form or a cleared password field leaves no secret.
+    ime-reset := TextInput {
+        width: 0px;
+        height: 0px;
+        enabled: false;
+        accessible-role: none;
+    }
+    function forget-input() {
+        ime-reset.enabled = true;
+        ime-reset.focus();
+        ime-reset.clear-focus();
+        ime-reset.enabled = false;
     }
 
     // Returns true if the key text is the Latin letter in lowercase or in uppercase. On a layout
@@ -85,6 +114,13 @@ export component AppWindow inherits Window {
                     return accept;
                 }
                 return reject;
+            }
+            // If the item form has the focus, the form closes the generator at Esc. If a control of
+            // the generator has the focus, this handler closes the generator.
+            if Session.generator-open && event.text == Key.Escape {
+                Session.generator-open = false;
+                Session.generated = "";
+                return accept;
             }
             if Session.confirm-delete || Session.confirm-export || Session.confirm-restore >= 0 {
                 if event.text == Key.Escape {
@@ -193,6 +229,7 @@ export component AppWindow inherits Window {
         if Session.screen == Screen.vault && Session.palette-open: PaletteDialog { }
         if Session.screen == Screen.vault && Session.confirm-export: ExportDialog { }
         if Session.screen == Screen.vault && Session.keepass-open: KeePassDialog { }
+        if Session.screen == Screen.vault && Session.generator-open: GeneratorDialog { }
         if Session.screen == Screen.vault && Session.confirm-restore >= 0: RestoreDialog { }
     }
 
