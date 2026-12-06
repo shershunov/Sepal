@@ -51,7 +51,7 @@ Sepal has no bug bounty.
 ### Limits of the protection
 
 - Malware that runs as the same user or as an administrator can record the keyboard, read the screen, and read the Sepal process memory.
-- After a lock, freed process memory can still hold secrets that the window showed. Sepal clears the vault data, but the user interface toolkit leaves its text buffers as they are.
+- Sepal writes zeros over each block of heap memory before it frees the block. At a lock, Sepal also closes the views of the vault and their text fields. Some traces can stay after a lock. The text layout of the user interface keeps parts of the last text in its work buffers. A minimized window keeps its last picture until the window shows again. Windows keeps its own copies of typed text, for example in the message queue and in the input method.
 - A person who uses the computer while the vault is open can read the items.
 - Other programs can read the clipboard before Sepal clears it. After a paste, the target program holds the secret.
 - A CSV export is plain text, so anyone who gets the file can read all its items.
