@@ -33,6 +33,7 @@ component ControlButton inherits Rectangle {
         }
     }
     area := TouchArea {
+        mouse-cursor: pointer;
         pointer-event(event) => {
             if event.kind == PointerEventKind.down {
                 focus.take();
