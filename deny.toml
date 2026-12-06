@@ -7,6 +7,9 @@ unsound = "all"
 ignore = [
     { id = "RUSTSEC-2026-0543", reason = "chrono: through i-slint-core" },
     { id = "RUSTSEC-2026-0441", reason = "pin-utils: through spin_on of slint-build and slint-macros" },
+    # The authors yanked each release before 0.2.19, which came out on 2026-12-02. Remove this
+    # entry and update to 0.2.19 after 2026-12-16.
+    { crate = "pin-project-lite@0.2.18", reason = "tracing: through winit and softbuffer" },
 ]
 
 [licenses]
