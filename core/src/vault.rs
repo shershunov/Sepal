@@ -128,8 +128,8 @@ pub enum RekeyError {
 }
 
 /// The Argon2 part of a master password change. It has no key of the vault, so the caller can run
-/// it on a different thread. `Vault::finish_rekey` then checks the current password and encrypts
-/// the data-encryption key with the new one.
+/// it on a different thread. `Vault::finish_rekey` then checks the current password and makes a
+/// new data-encryption key for the new password.
 pub struct RekeyJob {
     instance: u64,
     slots: Vec<KeySlot>,
@@ -603,8 +603,10 @@ impl Vault {
         }
     }
 
-    /// Checks the current password of a change. Then replaces the key slots with one slot for the
-    /// new password. After an error, the vault keeps its slots.
+    /// Checks the current password of a change. Then replaces the data-encryption key with a new
+    /// random key. One key slot for the new password replaces the old slots. The next save encrypts
+    /// all items with the new key. Thus the old password and a copy from before the change do not
+    /// open later versions of the file. After an error, the vault keeps its key and its slots.
     pub fn finish_rekey(&mut self, keys: RekeyKeys) -> Result<(), RekeyError> {
         if keys.instance != self.instance || keys.slots != self.slots {
             return Err(RekeyError::Expired);
@@ -617,7 +619,9 @@ impl Vault {
             .new
             .as_ref()
             .map_err(|error| VaultError::from(error.clone()))?;
-        let slot = seal_key(&self.id, &self.key, password_key, *salt, keys.kdf)?;
+        let key = crypto::random_key().map_err(VaultError::from)?;
+        let slot = seal_key(&self.id, &key, password_key, *salt, keys.kdf)?;
+        self.key = key;
         self.slots = vec![slot];
         Ok(())
     }
@@ -698,6 +702,53 @@ mod tests {
             check_current(Err(CryptoError::Kdf), &key),
             Err(RekeyError::Vault(VaultError::Kdf))
         );
+    }
+
+    fn titled(title: &str) -> Item {
+        let mut item = Item::default();
+        item.title = title.to_owned();
+        item
+    }
+
+    fn decrypted_titles(file: &[u8], key: &Key) -> Vec<String> {
+        let (header, header_len) =
+            header::join(&header::probe(file), &header::Probe::default()).unwrap();
+        let decoded = stripe::decode(&header.layout, file, header_len);
+        let mut content = Content::default();
+        for frame in &frame::scan(&decoded.body).frames {
+            content.read_frame(&header.vault_id, key, frame);
+        }
+        content
+            .items
+            .iter()
+            .map(|item| item.title.clone())
+            .collect()
+    }
+
+    #[test]
+    fn a_backup_opened_with_the_old_password_does_not_decrypt_the_new_file() {
+        let mut vault = Vault::create("Test", b"old password", KdfParams::TEST).unwrap();
+        vault.add(titled("Before the change")).unwrap();
+        let backup = vault.to_file_bytes().unwrap();
+        let keys = vault
+            .rekey(KdfParams::TEST)
+            .run(b"old password", b"new password");
+        vault.finish_rekey(keys).unwrap();
+        vault.add(titled("After the change")).unwrap();
+        let file = vault.to_file_bytes().unwrap();
+
+        let old_key = Vault::open(&backup, b"old password").unwrap().vault.key;
+        assert_eq!(decrypted_titles(&backup, &old_key), ["Before the change"]);
+        assert_eq!(decrypted_titles(&file, &old_key), Vec::<String>::new());
+        let opened = Vault::open(&file, b"new password").unwrap();
+        assert!(opened.report.is_clean(), "{:?}", opened.report);
+        let titles: Vec<&str> = opened
+            .vault
+            .items()
+            .iter()
+            .map(|item| item.title.as_str())
+            .collect();
+        assert_eq!(titles, ["Before the change", "After the change"]);
     }
 
     #[test]

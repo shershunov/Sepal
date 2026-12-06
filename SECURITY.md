@@ -43,6 +43,7 @@ Sepal has no bug bounty.
 - A person who gets a copy of the vault file needs the master password to read the items. Such a copy can come from a stolen disk, a backup in a cloud folder, or a USB drive.
 - Argon2id makes each guess of the master password slow. With 256 MiB of memory and eight passes, one guess takes about 0.3 s on a computer with six cores.
 - XChaCha20-Poly1305 authenticates each item together with the vault ID, the item ID, and the revision. Sepal rejects an item that a person changed or moved to a different vault.
+- A change of the master password also makes a new data-encryption key. The old password and a copy from before the change do not open later versions of the file.
 - The file holds an encrypted list of all items, so Sepal reports how many items are missing or have an older revision.
 - Parity data, two header copies, the atomic save, and the backup folder protect the vault file from accidental damage. The [README](README.md#damage-resistance) and [docs/format.md](docs/format.md) describe them.
 - On an unattended computer, Sepal locks the vault after an idle time and when the Windows session locks.
@@ -59,6 +60,7 @@ Sepal has no bug bounty.
 - The import of SSH keys leaves the original key files in their folder.
 - Anyone with a copy of the vault file can try to guess a short or common master password. The copy also shows the header and the plain fields of each frame. These fields give the vault ID, the number of saves, the Argon2id cost, the file layout, and the number of items. For each item, the copy shows the ID, the revision, and the length of the data. The length can show that an item holds an SSH key. Two copies of the file thus show which items changed.
 - With write access to the vault file, an attacker can damage more of it than the parity data restores. The attacker can also replace the file with an older valid version, or put deleted items back from an older copy. If the attacker also puts back the older encrypted list, older revisions of items come back. Sepal opens such a file without a report.
+- A copy of the vault file from before a change of the master password opens with the old password. The copy shows the items of that time. The backup folder keeps such copies until Sepal deletes them after later saves. If another person possibly knows the old password, delete the backups from before the change. The backups are in the folder `<vault file name>.backups` next to the vault file. Also replace your other copies of the vault file with a new copy.
 - The backup folder is next to the vault, so one disk failure can destroy the vault and all backups. Keep one more copy of the vault file on a different device.
 
 ## Check a download
