@@ -1,6 +1,6 @@
 use crate::crypto::KdfParams;
 use crate::header;
-use crate::item::Item;
+use crate::item::{Item, ItemKind};
 use crate::vault::{OpenError, RekeyError, Vault};
 
 const PASSWORD: &[u8] = b"correct horse battery staple";
@@ -214,6 +214,70 @@ fn open_keeps_the_items_outside_a_large_damaged_range() {
     assert!(!report.is_fully_restored());
     let found = opened.vault.items();
     assert!(!found.is_empty());
+    assert_eq!(found.len() + report.missing_items, items.len());
+    assert_authentic(found, &items);
+}
+
+/// A vault with a login and an SSH key item for each index. A private key has the size of an RSA
+/// key of 4096 bits and is not UTF-8 text.
+fn vault_with_ssh_keys(count: usize) -> (Vec<u8>, Vec<Item>) {
+    let mut vault = Vault::create("Test", PASSWORD, KdfParams::TEST).unwrap();
+    for index in 0..count {
+        let mut login = Item::default();
+        login.title = format!("Login {index}");
+        login.password = format!("secret-{index}");
+        vault.add(login).unwrap();
+        let mut key = Item::default();
+        key.kind = ItemKind::SshKey;
+        key.title = format!("Key {index}");
+        key.password = format!("passphrase-{index}");
+        key.private_key = (0..=u8::MAX).cycle().skip(index).take(3400).collect();
+        key.public_key = format!("ssh-rsa {} user{index}@example", "A".repeat(700));
+        vault.add(key).unwrap();
+    }
+    let items = vault.items().to_vec();
+    (vault.to_file_bytes().unwrap(), items)
+}
+
+#[test]
+fn open_restores_a_small_vault_with_an_ssh_key() {
+    let (mut file, items) = vault_with_ssh_keys(1);
+    let start = header_len(&file);
+    let body = file.len() - 2 * start - header::FOOTER_LEN;
+    for unit in (0..body / 516).step_by(2) {
+        *file.get_mut(start + unit * 516 + 100).unwrap() ^= 0x5a;
+    }
+    let opened = Vault::open(&file, PASSWORD).unwrap();
+    assert!(opened.report.restored_shards > 0);
+    assert!(opened.report.is_fully_restored(), "{:?}", opened.report);
+    assert_eq!(opened.vault.items(), items.as_slice());
+}
+
+#[test]
+fn open_restores_ssh_keys_in_a_damaged_range_of_16_kib() {
+    let (mut file, items) = vault_with_ssh_keys(20);
+    let middle = file.len() / 2;
+    file.get_mut(middle..middle + 16 * 1024).unwrap().fill(0);
+    let opened = Vault::open(&file, PASSWORD).unwrap();
+    assert!(opened.report.restored_shards > 0);
+    assert!(opened.report.is_fully_restored(), "{:?}", opened.report);
+    assert_eq!(opened.vault.items(), items.as_slice());
+}
+
+/// With more damage than parity, an SSH key item is whole or missing. The reader never gives a
+/// private key with changed bytes.
+#[test]
+fn open_gives_no_ssh_key_with_changed_bytes() {
+    let (mut file, items) = vault_with_ssh_keys(20);
+    let start = header_len(&file);
+    let body = file.len() - 2 * start - header::FOOTER_LEN;
+    file.get_mut(start + body / 4..start + body * 3 / 4)
+        .unwrap()
+        .fill(0);
+    let opened = Vault::open(&file, PASSWORD).unwrap();
+    let report = &opened.report;
+    assert!(report.missing_items > 0, "{report:?}");
+    let found = opened.vault.items();
     assert_eq!(found.len() + report.missing_items, items.len());
     assert_authentic(found, &items);
 }

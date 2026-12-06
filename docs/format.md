@@ -131,6 +131,13 @@ The reader keeps a field with an unknown tag in an item or in the vault data and
 | 9 | Favorite | 1 byte: 0 or 1 |
 | 10 | Created | Unix time in seconds, 8 bytes, signed |
 | 11 | Modified | Unix time in seconds, 8 bytes, signed |
+| 12 | Kind | 1 byte. 1: SSH key. An item without this field is a login. |
+| 13 | Private key | The bytes of a private key file |
+| 14 | Public key | UTF-8. One line in the OpenSSH format. |
+
+The reader keeps a kind with an unknown value as a field with an unknown tag.
+
+An SSH key item holds the private key file as it is. The writer never changes these bytes, so an export gives the same file. The password field of the item holds the passphrase of the private key.
 
 The vault data has field 1: the vault name in UTF-8.
 

@@ -59,13 +59,23 @@ pub struct CustomField {
     pub hidden: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ItemKind {
+    #[default]
+    Login,
+    SshKey,
+}
+
 #[derive(Clone, Default, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub struct Item {
     pub id: ItemId,
     /// The revision increases at each change. The manifest keeps the revision of each item.
     pub revision: u64,
+    #[zeroize(skip)]
+    pub kind: ItemKind,
     pub title: String,
     pub username: String,
+    /// The passphrase of the private key in an SSH key item.
     pub password: String,
     pub url: String,
     pub notes: String,
@@ -78,6 +88,10 @@ pub struct Item {
     pub created: i64,
     /// Unix time in seconds.
     pub modified: i64,
+    /// The bytes of a private key file. Sepal never changes them, so an export gives the same file.
+    pub private_key: Vec<u8>,
+    /// One line in the OpenSSH format: the key type, the key in Base64 and an optional comment.
+    pub public_key: String,
     unknown: Vec<UnknownField>,
 }
 
@@ -120,10 +134,15 @@ mod tag {
     pub(super) const FAVORITE: u16 = 9;
     pub(super) const CREATED: u16 = 10;
     pub(super) const MODIFIED: u16 = 11;
+    pub(super) const KIND: u16 = 12;
+    pub(super) const PRIVATE_KEY: u16 = 13;
+    pub(super) const PUBLIC_KEY: u16 = 14;
 
     pub(super) const FIELD_NAME: u16 = 1;
     pub(super) const FIELD_VALUE: u16 = 2;
     pub(super) const FIELD_HIDDEN: u16 = 3;
+
+    pub(super) const KIND_SSH_KEY: u8 = 1;
 }
 
 /// The length in bytes of the head of a field: the tag (2 bytes) and the length (4 bytes).
@@ -217,12 +236,24 @@ impl Item {
             .iter()
             .map(|field| FIELD_HEAD + field.value.len())
             .sum();
+        let kind = match self.kind {
+            ItemKind::Login => 0,
+            ItemKind::SshKey => FIELD_HEAD + 1,
+        };
+        let private_key = if self.private_key.is_empty() {
+            0
+        } else {
+            FIELD_HEAD + self.private_key.len()
+        };
         texts.iter().map(|value| text_size(value)).sum::<usize>()
             + tags
             + fields
             + unknown
             + (FIELD_HEAD + 1)
             + 2 * (FIELD_HEAD + 8)
+            + kind
+            + private_key
+            + text_size(&self.public_key)
     }
 
     pub(crate) fn encode(&self) -> Result<Zeroizing<Vec<u8>>, ItemError> {
@@ -242,6 +273,13 @@ impl Item {
         fields.put(tag::FAVORITE, &[u8::from(self.favorite)])?;
         fields.put(tag::CREATED, &self.created.to_le_bytes())?;
         fields.put(tag::MODIFIED, &self.modified.to_le_bytes())?;
+        if self.kind == ItemKind::SshKey {
+            fields.put(tag::KIND, &[tag::KIND_SSH_KEY])?;
+        }
+        if !self.private_key.is_empty() {
+            fields.put(tag::PRIVATE_KEY, &self.private_key)?;
+        }
+        fields.put_text(tag::PUBLIC_KEY, &self.public_key)?;
         for field in &self.unknown {
             fields.put(field.tag, &field.value)?;
         }
@@ -269,6 +307,10 @@ impl Item {
             tag::FAVORITE => self.favorite = flag(tag, value)?,
             tag::CREATED => self.created = time(tag, value)?,
             tag::MODIFIED => self.modified = time(tag, value)?,
+            tag::KIND if value == [tag::KIND_SSH_KEY] => self.kind = ItemKind::SshKey,
+            tag::PRIVATE_KEY => self.private_key = value.to_vec(),
+            tag::PUBLIC_KEY => self.public_key = text(tag, value)?,
+            // A kind of a newer version of Sepal stays in the item as an unknown field.
             _ => self.unknown.push(UnknownField {
                 tag,
                 value: value.to_vec(),
@@ -322,6 +364,7 @@ mod tests {
         Item {
             id: ItemId::from_bytes([7; 16]),
             revision: 3,
+            kind: ItemKind::Login,
             title: "Mail".into(),
             username: "user@example.com".into(),
             password: "correct horse".into(),
@@ -337,22 +380,44 @@ mod tests {
             favorite: true,
             created: 1_764_000_000,
             modified: 1_764_500_000,
+            private_key: Vec::new(),
+            public_key: String::new(),
             unknown: Vec::new(),
         }
     }
 
+    /// The private key has each byte value, so it is not UTF-8 text.
+    fn ssh_key_sample() -> Item {
+        let mut item = sample();
+        item.kind = ItemKind::SshKey;
+        item.private_key = (0..=u8::MAX).cycle().take(3400).collect();
+        item.public_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 user@example".into();
+        item
+    }
+
     #[test]
     fn decode_reverses_encode() {
-        let item = sample();
-        let data = item.encode().unwrap();
-        assert_eq!(Item::decode(item.id, item.revision, &data).unwrap(), item);
+        for item in [sample(), ssh_key_sample()] {
+            let data = item.encode().unwrap();
+            assert_eq!(Item::decode(item.id, item.revision, &data).unwrap(), item);
+        }
     }
 
     #[test]
     fn encode_does_not_grow_the_buffer() {
-        let item = sample();
-        let data = item.encode().unwrap();
-        assert_eq!(data.len(), data.capacity());
+        for item in [sample(), ssh_key_sample()] {
+            let data = item.encode().unwrap();
+            assert_eq!(data.len(), data.capacity());
+        }
+    }
+
+    #[test]
+    fn decode_keeps_a_kind_of_a_newer_version() {
+        let mut data = sample().encode().unwrap().to_vec();
+        data.extend_from_slice(&[12, 0, 1, 0, 0, 0, 9]);
+        let item = Item::decode(ItemId::NONE, 1, &data).unwrap();
+        assert_eq!(item.kind, ItemKind::Login);
+        assert_eq!(item.encode().unwrap().as_slice(), data.as_slice());
     }
 
     #[test]
