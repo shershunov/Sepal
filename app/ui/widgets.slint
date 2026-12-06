@@ -831,3 +831,31 @@ export component Scroll inherits Rectangle {
         background: Theme.p.scrollbar-thumb;
     }
 }
+
+// The app icon without its tile and without its dim dots. The grid has 4 columns and 5 rows.
+// Whole pixels keep a gap between the dots. A fractional size merges them at 100 %.
+export component BrandMark inherits Rectangle {
+    in property <length> pitch: 4px;
+    in property <length> dot: 3px;
+    width: 3 * self.pitch + self.dot;
+    height: 4 * self.pitch + self.dot;
+    for cell in [
+        { col: 1, row: 0, accent: false },
+        { col: 2, row: 0, accent: false },
+        { col: 3, row: 0, accent: false },
+        { col: 0, row: 1, accent: false },
+        { col: 1, row: 2, accent: false },
+        { col: 2, row: 2, accent: true },
+        { col: 3, row: 3, accent: false },
+        { col: 0, row: 4, accent: false },
+        { col: 1, row: 4, accent: false },
+        { col: 2, row: 4, accent: false },
+    ]: Rectangle {
+        x: cell.col * root.pitch;
+        y: cell.row * root.pitch;
+        width: root.dot;
+        height: root.dot;
+        border-radius: root.dot / 2;
+        background: cell.accent ? Theme.p.accent : Theme.p.text-primary;
+    }
+}
