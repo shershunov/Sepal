@@ -72,7 +72,7 @@ derive_partial_eq_without_eq = "warn"
 needless_collect = "warn"
 
 [profile.release]
-opt-level = "s"
+opt-level = "z"
 lto = "fat"
 codegen-units = 1
 panic = "abort"
