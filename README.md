@@ -90,6 +90,14 @@ Sepal locks the vault after 5 minutes of idle time and when the Windows session 
 
 A copied secret stays out of the Windows clipboard history. Sepal clears the clipboard after 20 seconds, and you can change this time in the settings.
 
+Screenshots, screen recordings, screen sharing and Recall do not show the window of Sepal. A switch in the settings turns this protection off. If a remote access tool does not show the window, start Sepal with the option `--allow-screencapture`:
+
+```
+sepal.exe --allow-screencapture
+```
+
+With this option, screen capture shows the window until Sepal closes. The option does not change the saved setting.
+
 <table>
   <tr>
     <td><img src="docs/images/palette.png" alt="The command palette with its commands"></td>
