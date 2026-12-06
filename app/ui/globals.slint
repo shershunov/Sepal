@@ -16,6 +16,8 @@ export struct ItemRow {
     headers-above: int,
     letter: string,
     favorite: bool,
+    // The item is an SSH key.
+    key: bool,
     has-otp: bool,
     // The one-time code shows in the list only after a click on it.
     code-shown: bool,
@@ -30,7 +32,8 @@ export struct SideEntry {
     count: int,
 }
 
-// The item in the details. The password is empty until the user shows it.
+// The item in the details. The password is empty until the user shows it. For an SSH key, the
+// password is the passphrase. The details never get the private key.
 export struct Detail {
     id: string,
     title: string,
@@ -46,6 +49,11 @@ export struct Detail {
     tags: [string],
     favorite: bool,
     modified: string,
+    key: bool,
+    public-key: string,
+    fingerprint: string,
+    // The key type and the format of the private key file, for example "Ed25519, OpenSSH format".
+    key-file: string,
 }
 
 // An extra field of an item. The details get the value of a hidden field only after the user
@@ -67,6 +75,8 @@ export struct Draft {
     tags: string,
     notes: string,
     favorite: bool,
+    // The item is an SSH key. Its form has the title, the passphrase, the tags and the notes.
+    key: bool,
 }
 
 // The icon is a name that the palette maps to an icon.
@@ -182,7 +192,7 @@ export global Session {
     in-out property <bool> editing;
     in-out property <Draft> draft;
     in-out property <string> form-error;
-    // The field of the form error: "title", "otp" or "fields".
+    // The field of the form error: "title", "otp", "fields" or "password".
     in property <string> form-error-field;
     in-out property <bool> confirm-delete;
     callback new-item();
@@ -204,6 +214,10 @@ export global Session {
     in property <string> keepass-error;
     callback import-keepass(string);
     callback close-keepass();
+    // Shows a file dialog and adds an SSH key item for each private key file.
+    callback import-keys();
+    // Shows a file dialog and writes the private key of the selected item to a file.
+    callback export-key();
 
     in-out property <bool> generator-open;
     in-out property <GenOptions> gen: {

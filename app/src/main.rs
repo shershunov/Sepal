@@ -8,6 +8,7 @@ mod os;
 mod palette;
 mod settings;
 mod shortcut;
+mod ssh;
 mod theme;
 mod transfer;
 mod view;
@@ -72,8 +73,8 @@ fn main() -> Result<(), slint::PlatformError> {
 /// `CREATE=PATH`: creates a vault. `VIEW=NAME`: opens a view. The `match` below lists the views.
 /// `IMPORT=PATH`, `EXPORT=PATH`, `KEEPASS=PASSWORD`: for the view `import`. `CAPS`: Caps Lock on.
 /// `QUERY=TEXT`, `RUN=ROW`: for the view `palette`. `SECTION=backups|about`: for the view `settings`.
-/// `SAVE_EDIT_AFTER=MS`, `FAVORITE_AFTER=MS`: change the selected item after a time.
-/// `LOCK_AFTER=MS`: locks the vault after a time, for a check of the memory after a lock.
+/// `KEYS=PATH;PATH`: imports SSH key files. `KEY_FILE=PATH`: exports the selected key. In `keys`.
+/// `SAVE_EDIT_AFTER=MS`, `FAVORITE_AFTER=MS`, `LOCK_AFTER=MS`: change the item or lock the vault.
 #[cfg(feature = "demo")]
 fn demo_window(app: &AppWindow) {
     match std::env::var_os("SEPAL_DEMO_OPEN") {
@@ -296,6 +297,17 @@ fn demo_window(app: &AppWindow) {
                 }
                 if let Some(path) = &export {
                     controller::demo_export(path);
+                }
+            });
+        }
+        "keys" => {
+            let keys: Vec<std::path::PathBuf> = std::env::var_os("SEPAL_DEMO_KEYS")
+                .map_or_default(|paths| std::env::split_paths(&paths).collect());
+            let key_file = std::env::var_os("SEPAL_DEMO_KEY_FILE").map(std::path::PathBuf::from);
+            slint::Timer::single_shot(std::time::Duration::from_millis(1500), move || {
+                controller::demo_import_keys(&keys);
+                if let Some(path) = &key_file {
+                    controller::demo_export_key(path);
                 }
             });
         }

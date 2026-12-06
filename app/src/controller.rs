@@ -5,6 +5,7 @@
 //! results come back through the event loop.
 
 use std::cell::RefCell;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -12,8 +13,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use sepal_core::generator::{self, Options};
 use sepal_core::otp::Otp;
 use sepal_core::{
-    CustomField, DamageReport, Item, ItemId, KdfParams, OpenError, Opened, RekeyError, RekeyJob,
-    RekeyKeys, Vault, VaultError, store,
+    CustomField, DamageReport, Item, ItemId, ItemKind, KdfParams, OpenError, Opened, RekeyError,
+    RekeyJob, RekeyKeys, Vault, VaultError, store,
 };
 use slint::platform::WindowEvent as SlintEvent;
 use slint::winit_030::WinitWindowAccessor as _;
@@ -26,6 +27,7 @@ use crate::clipboard::Clipboard;
 use crate::os::dialog::{self, Filter as FileFilter};
 use crate::palette::{self, Action};
 use crate::settings::{self, Settings};
+use crate::ssh;
 use crate::transfer;
 use crate::view::{self, Filter};
 use crate::{
@@ -95,6 +97,28 @@ mod text {
     pub(super) const SAVE_LOST: &str = "Sepal couldn't save the last change before the lock. The vault file has the earlier version.";
     pub(super) const CHANGED_OUTSIDE: &str =
         "Another app changed the vault file. Sepal kept that version as a backup.";
+    pub(super) const IMPORT_KEYS_TITLE: &str = "Import SSH keys";
+    pub(super) const EXPORT_KEY_TITLE: &str = "Export private key";
+    pub(super) const NO_KEYS: &str = "The files have no private keys.";
+    pub(super) const NO_NEW_KEYS: &str = "The vault has these SSH keys.";
+    pub(super) const PASSPHRASE_COPIED: &str = "Passphrase copied";
+    pub(super) const PUBLIC_KEY_COPIED: &str = "Public key copied";
+    pub(super) const FINGERPRINT_COPIED: &str = "Fingerprint copied";
+    pub(super) const WRONG_PASSPHRASE: &str =
+        "The passphrase doesn't open the private key. Check the keyboard layout.";
+    pub(super) const KEY_EXPORTED: &str = "Private key exported";
+    pub(super) const KEY_EXPORT_FAILED: &str =
+        "Can't export the private key. Select a folder on a disk of this computer.";
+    pub(super) const KEY_UNREADABLE: &str =
+        "Sepal can't read this file. An export gives the same file.";
+    pub(super) const WITH_PASSPHRASE: &str = "with a passphrase";
+    pub(super) const WITHOUT_PASSPHRASE: &str = "without a passphrase";
+    /// In each of the three notes, `{}` is the place of the file names.
+    pub(super) const KEYS_MISMATCHED: &str =
+        "Didn't import {}. The public key file is for a different private key.";
+    pub(super) const KEYS_FAILED: &str = "Can't read {}.";
+    pub(super) const KEYS_UNCHECKED: &str =
+        "Imported {} as it is. Sepal can't read this key format, so it didn't check the key.";
 }
 
 const MIN_PASSWORD_CHARS: usize = 8;
@@ -130,6 +154,8 @@ struct State {
     /// After a failed save, the time of the next attempt. The change is only in memory until a
     /// save passes.
     save_retry: Option<std::time::Instant>,
+    /// The form of an SSH key item that waits for the check of its passphrase.
+    key_draft: Option<Draft>,
 }
 
 impl State {
@@ -303,8 +329,18 @@ fn import_filter() -> FileFilter {
     }
 }
 
-fn import_message(added: usize, known: usize) -> String {
-    let items = if added == 1 { "item" } else { "items" };
+/// The filter of the dialogs for key files. A private key file often has no extension.
+fn key_filter() -> FileFilter {
+    FileFilter {
+        name: "All files (*.*)",
+        pattern: "*.*",
+        extension: "",
+    }
+}
+
+/// `one` and `many` name the imported things, for example "item" and "items".
+fn import_message(added: usize, known: usize, one: &str, many: &str) -> String {
+    let items = if added == 1 { one } else { many };
     let duplicates = if known == 1 {
         "duplicate"
     } else {
@@ -316,14 +352,129 @@ fn import_message(added: usize, known: usize) -> String {
     }
 }
 
+/// The CSV export leaves the SSH keys out, and the message gives their number.
+fn export_message(items: usize, keys: usize) -> String {
+    let noun = if items == 1 { "item" } else { "items" };
+    match keys {
+        0 => format!("Exported {items} {noun}"),
+        1 => format!("Exported {items} {noun}, skipped 1 SSH key"),
+        _ => format!("Exported {items} {noun}, skipped {keys} SSH keys"),
+    }
+}
+
+/// The key files of one import, and the names of the files that need a note.
+#[derive(Default)]
+struct KeyBatch {
+    items: Vec<Item>,
+    /// Sepal cannot read these private key files. It keeps them as they are.
+    unchecked: Vec<String>,
+    /// The public key file next to each of these files is for a different private key.
+    mismatched: Vec<String>,
+    /// Sepal could not open these files, or they are larger than the limit.
+    failed: Vec<String>,
+}
+
+impl KeyBatch {
+    /// The note for the files that did not give a checked key, or `None` without such files.
+    fn note(&self) -> Option<String> {
+        let groups = [
+            (&self.mismatched, text::KEYS_MISMATCHED),
+            (&self.failed, text::KEYS_FAILED),
+            (&self.unchecked, text::KEYS_UNCHECKED),
+        ];
+        let parts: Vec<String> = groups
+            .iter()
+            .filter(|(names, _)| !names.is_empty())
+            .map(|(names, sentence)| sentence.replace("{}", &names.join(", ")))
+            .collect();
+        (!parts.is_empty()).then(|| parts.join(" "))
+    }
+}
+
+/// Reads a file of `limit` bytes or less. A larger file gives `limit + 1` bytes.
+fn read_limited(path: &Path, limit: usize) -> std::io::Result<Zeroizing<Vec<u8>>> {
+    let limit = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
+    let mut data = Zeroizing::new(Vec::new());
+    std::fs::File::open(path)?
+        .take(limit)
+        .read_to_end(&mut data)?;
+    Ok(data)
+}
+
+/// Reads the selected files and the public key file next to each private key file. A file that
+/// is not a private key file stays out without a note. Thus the user can select a whole folder.
+fn read_keys(paths: &[PathBuf]) -> KeyBatch {
+    let mut batch = KeyBatch::default();
+    for path in paths {
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        let Ok(data) = read_limited(path, ssh::MAX_FILE_LEN) else {
+            batch.failed.push(name);
+            continue;
+        };
+        let mut public_path = path.as_os_str().to_os_string();
+        public_path.push(".pub");
+        // Without a public key file, the public key comes from the private key file.
+        let public = read_limited(Path::new(&public_path), ssh::MAX_FILE_LEN).ok();
+        let public = public.as_ref().map(|data| data.as_slice());
+        match ssh::import(ssh::title_of(&name), &data, public) {
+            Ok(imported) => {
+                if imported.unchecked {
+                    batch.unchecked.push(name);
+                }
+                batch.items.push(imported.item);
+            }
+            Err(ssh::ImportError::NotKey) => {}
+            Err(ssh::ImportError::TooLarge) => batch.failed.push(name),
+            Err(ssh::ImportError::Mismatch) => batch.mismatched.push(name),
+        }
+    }
+    batch
+}
+
+/// The text of the private key row in the details: the key type and what the file is.
+fn key_file_text(item: &Item) -> String {
+    let file = ssh::inspect(&item.private_key);
+    let Some((format, encrypted)) = file.and_then(|file| Some((file.format, file.encrypted?)))
+    else {
+        return text::KEY_UNREADABLE.to_owned();
+    };
+    let format = match format {
+        ssh::Format::OpenSsh => "OpenSSH format",
+        ssh::Format::Putty => "PuTTY format",
+        ssh::Format::Pem => "PEM format",
+    };
+    let passphrase = if encrypted {
+        text::WITH_PASSPHRASE
+    } else {
+        text::WITHOUT_PASSPHRASE
+    };
+    let kind = ssh::type_label(&item.public_key);
+    if kind.is_empty() {
+        format!("{format}, {passphrase}")
+    } else {
+        format!("{kind}, {format}, {passphrase}")
+    }
+}
+
 fn item_row(item: &Item, code_shown: bool, time: u64) -> ItemRow {
     let otp = code_shown.then(|| Otp::parse(&item.otp).ok()).flatten();
+    let key = item.kind == ItemKind::SshKey;
+    // The row of an SSH key shows the key type in the place of the user name or the website.
+    let (subtitle, host) = if key {
+        let kind = ssh::type_label(&item.public_key);
+        (kind.clone(), kind)
+    } else {
+        (view::subtitle(item), view::host(&item.url).to_owned())
+    };
     ItemRow {
         id: item.id.to_hex().into(),
         title: item.title.as_str().into(),
-        subtitle: view::subtitle(item).into(),
+        subtitle: subtitle.into(),
         username: item.username.as_str().into(),
-        host: view::host(&item.url).into(),
+        host: host.into(),
+        key,
         tags: ModelRc::new(VecModel::from(
             item.tags
                 .iter()
@@ -809,6 +960,7 @@ impl Controller {
             state.palette.clear();
             state.backups.clear();
             state.keepass = None;
+            state.key_draft = None;
             state.revealed_codes.clear();
         }
         self.palette_rows.set_vec(Vec::new());
@@ -1089,7 +1241,16 @@ impl Controller {
         );
         let modified = crate::os::time::local_date(item.modified)
             .map_or_else(String::new, |date| format!("{} {date}", text::EDITED));
+        let key = item.kind == ItemKind::SshKey;
         session.set_detail(Detail {
+            key,
+            public_key: item.public_key.as_str().into(),
+            fingerprint: ssh::fingerprint(&item.public_key).into(),
+            key_file: if key {
+                key_file_text(item).into()
+            } else {
+                SharedString::new()
+            },
             id: item.id.to_hex().into(),
             title: item.title.as_str().into(),
             username: item.username.as_str().into(),
@@ -1183,7 +1344,12 @@ impl Controller {
             let item = id.and_then(|id| state.vault.as_ref()?.item(id));
             item.and_then(|item| {
                 let (value, message) = match field {
+                    "password" if item.kind == ItemKind::SshKey => {
+                        (item.password.clone(), text::PASSPHRASE_COPIED)
+                    }
                     "password" => (item.password.clone(), text::PASSWORD_COPIED),
+                    "public-key" => (item.public_key.clone(), text::PUBLIC_KEY_COPIED),
+                    "fingerprint" => (ssh::fingerprint(&item.public_key), text::FINGERPRINT_COPIED),
                     "username" => (item.username.clone(), text::USERNAME_COPIED),
                     "url" => (item.url.clone(), text::WEBSITE_COPIED),
                     "notes" => (item.notes.clone(), text::NOTES_COPIED),
@@ -1338,6 +1504,7 @@ impl Controller {
                 tags: item.tags.join(", ").into(),
                 notes: item.notes.as_str().into(),
                 favorite: item.favorite,
+                key: item.kind == ItemKind::SshKey,
             }
         };
         let fields: Vec<FieldRow> =
@@ -1363,7 +1530,92 @@ impl Controller {
         session.set_editing(true);
     }
 
+    /// Saves the form of an SSH key item. A new passphrase gets a check on a different thread.
+    /// The key derivation of a key file can take seconds. The form stays open until the result
+    /// comes.
+    fn save_key_draft(&self, draft: &Draft) {
+        let Some(app) = self.app() else { return };
+        let session = app.global::<Session>();
+        if draft.title.trim().is_empty() {
+            session.set_form_error_field("title".into());
+            session.set_form_error(text::ENTER_TITLE.into());
+            return;
+        }
+        if self.state.borrow().busy {
+            return;
+        }
+        let key = {
+            let state = self.state.borrow();
+            let item = ItemId::from_hex(&draft.id).and_then(|id| state.vault.as_ref()?.item(id));
+            item.filter(|item| {
+                !draft.password.is_empty() && item.password != draft.password.as_str()
+            })
+            .map(|item| Zeroizing::new(item.private_key.clone()))
+        };
+        let Some(key) = key else {
+            self.apply_key_draft(draft);
+            return;
+        };
+        self.state.borrow_mut().key_draft = Some(draft.clone());
+        self.set_busy(true);
+        let passphrase = Zeroizing::new(draft.password.to_string());
+        std::thread::spawn(move || {
+            let opens = ssh::opens(&key, &passphrase);
+            later(move |controller| controller.finish_key_check(opens));
+        });
+    }
+
+    /// Applies the form after the check of its passphrase. A lock or a closed form drops the
+    /// draft, and then the result has no effect.
+    fn finish_key_check(&self, opens: Option<bool>) {
+        self.set_busy(false);
+        let Some(draft) = self.state.borrow_mut().key_draft.take() else {
+            return;
+        };
+        if opens == Some(false) {
+            if let Some(app) = self.app() {
+                let session = app.global::<Session>();
+                session.set_form_error_field("password".into());
+                session.set_form_error(text::WRONG_PASSPHRASE.into());
+            }
+            return;
+        }
+        self.apply_key_draft(&draft);
+    }
+
+    fn apply_key_draft(&self, draft: &Draft) {
+        let Some(app) = self.app() else { return };
+        let saved = {
+            let mut state = self.state.borrow_mut();
+            let id = ItemId::from_hex(&draft.id);
+            let item = id.and_then(|id| state.vault.as_ref()?.item(id).cloned());
+            item.is_some_and(|mut item| {
+                draft.title.trim().clone_into(&mut item.title);
+                draft.password.as_str().clone_into(&mut item.password);
+                draft.notes.as_str().clone_into(&mut item.notes);
+                item.tags = view::parse_tags(&draft.tags);
+                item.favorite = draft.favorite;
+                state.hide();
+                state.vault.as_mut().is_some_and(|vault| vault.update(item))
+            })
+        };
+        if !saved {
+            return;
+        }
+        // The form closes before the draft clears, so no other form opens for the empty draft.
+        let session = app.global::<Session>();
+        session.set_editing(false);
+        session.set_draft(Draft::default());
+        session.set_form_error(SharedString::new());
+        self.persist();
+        self.refresh_all();
+    }
+
     fn save_draft(&self, draft: &Draft) {
+        if draft.key {
+            self.save_key_draft(draft);
+            return;
+        }
         let Some(app) = self.app() else { return };
         let session = app.global::<Session>();
         let title = draft.title.trim();
@@ -1563,6 +1815,8 @@ impl Controller {
                 self.refresh_detail();
             }
             Action::Import => self.import(),
+            Action::ImportKeys => self.import_keys(),
+            Action::ExportKey => self.export_key(),
             Action::Export => {
                 if let Some(app) = self.app() {
                     app.global::<Session>().set_confirm_export(true);
@@ -1690,7 +1944,106 @@ impl Controller {
         }
         self.persist();
         self.refresh_all();
-        self.toast(&import_message(added, known));
+        self.toast(&import_message(added, known, "item", "items"));
+    }
+
+    fn import_keys(&self) {
+        let Some(app) = self.app() else { return };
+        let owner = owner(&app);
+        std::thread::spawn(move || {
+            let paths = dialog::select_many(owner, text::IMPORT_KEYS_TITLE, key_filter());
+            if !paths.is_empty() {
+                let batch = read_keys(&paths);
+                later(move |controller| controller.finish_key_import(batch));
+            }
+        });
+    }
+
+    /// Adds the SSH key items of the batch. A key that the vault has stays out: the vault holds
+    /// an SSH key item with the same private key file.
+    fn finish_key_import(&self, batch: KeyBatch) {
+        let note = batch.note();
+        let (added, known, first) = {
+            let mut state = self.state.borrow_mut();
+            let Some(vault) = state.vault.as_mut() else {
+                return;
+            };
+            let mut added = 0;
+            let mut known = 0;
+            let mut first = None;
+            for item in batch.items {
+                let duplicate = vault.items().iter().any(|other| {
+                    other.kind == ItemKind::SshKey && other.private_key == item.private_key
+                });
+                if duplicate {
+                    known += 1;
+                } else if let Ok(id) = vault.add(item) {
+                    added += 1;
+                    first.get_or_insert(id);
+                }
+            }
+            (added, known, first)
+        };
+        // After a failed save, the note about the save stays.
+        let saved = added == 0 || self.persist();
+        if saved && let Some(note) = &note {
+            self.show_warning(note);
+        }
+        if let Some(id) = first {
+            self.refresh_sidebar();
+            self.open_item(id);
+            self.toast(&import_message(added, known, "SSH key", "SSH keys"));
+        } else if note.is_none() {
+            self.toast(if known == 0 {
+                text::NO_KEYS
+            } else {
+                text::NO_NEW_KEYS
+            });
+        }
+    }
+
+    /// Shows a file dialog and writes the private key of the selected item to the selected file.
+    fn export_key(&self) {
+        let Some(app) = self.app() else { return };
+        let target = {
+            let state = self.state.borrow();
+            state
+                .selected_item()
+                .filter(|item| item.kind == ItemKind::SshKey && !item.private_key.is_empty())
+                .map(|item| {
+                    let format = ssh::inspect(&item.private_key).map(|file| file.format);
+                    (item.id, PathBuf::from(ssh::file_name(&item.title, format)))
+                })
+        };
+        let Some((id, initial)) = target else { return };
+        let owner = owner(&app);
+        std::thread::spawn(move || {
+            if let Some(path) = dialog::select(
+                owner,
+                text::EXPORT_KEY_TITLE,
+                key_filter(),
+                Some(&initial),
+                true,
+                None,
+            ) {
+                later(move |controller| controller.write_key(id, &path));
+            }
+        });
+    }
+
+    fn write_key(&self, id: ItemId, path: &Path) {
+        let result = {
+            let state = self.state.borrow();
+            // A lock during the file dialog removes the item, and then no file gets the key.
+            let Some(item) = state.vault.as_ref().and_then(|vault| vault.item(id)) else {
+                return;
+            };
+            crate::os::file::write_private(path, &item.private_key)
+        };
+        match result {
+            Ok(()) => self.toast(text::KEY_EXPORTED),
+            Err(_) => self.show_error(text::KEY_EXPORT_FAILED),
+        }
     }
 
     fn export(&self) {
@@ -1717,16 +2070,20 @@ impl Controller {
             let Some(vault) = state.vault.as_ref() else {
                 return;
             };
+            let keys = vault
+                .items()
+                .iter()
+                .filter(|item| item.kind == ItemKind::SshKey)
+                .count();
             transfer::export(vault.items())
                 .map_err(|error| error.to_string())
                 .and_then(|data| {
                     std::fs::write(path, data.as_slice()).map_err(|error| error.to_string())
                 })
-                .map(|()| vault.items().len())
+                .map(|()| (vault.items().len() - keys, keys))
         };
         match result {
-            Ok(1) => self.toast("Exported 1 item"),
-            Ok(count) => self.toast(&format!("Exported {count} items")),
+            Ok((items, keys)) => self.toast(&export_message(items, keys)),
             Err(_) => self.show_error(text::EXPORT_FAILED),
         }
     }
@@ -2180,6 +2537,7 @@ pub(crate) fn connect(app: &AppWindow, settings: Settings) {
                 session.set_draft(Draft::default());
             }
             c.draft_fields.set_vec(Vec::new());
+            c.state.borrow_mut().key_draft = None;
         });
     });
     session.on_add_field(|| with(Controller::add_field));
@@ -2194,6 +2552,8 @@ pub(crate) fn connect(app: &AppWindow, settings: Settings) {
     session.on_import(|| with(Controller::import));
     session.on_import_keepass(|password| with(|c| c.import_keepass(&password)));
     session.on_close_keepass(|| with(Controller::close_keepass));
+    session.on_import_keys(|| with(Controller::import_keys));
+    session.on_export_key(|| with(Controller::export_key));
     session.on_open_settings(|| with(Controller::open_settings));
     session.on_set_scheme(|id| with(|c| c.set_scheme(&id)));
     session.on_set_lock_minutes(|minutes| with(|c| c.set_lock_minutes(minutes)));
@@ -2351,6 +2711,24 @@ pub(crate) fn demo_export(path: &Path) {
     with(|c| c.write_export(path));
 }
 
+/// Imports key files as the import action does, without the file dialog.
+#[cfg(feature = "demo")]
+pub(crate) fn demo_import_keys(paths: &[PathBuf]) {
+    let batch = read_keys(paths);
+    with(|c| c.finish_key_import(batch));
+}
+
+/// Writes the private key of the selected item to a file, without the file dialog.
+#[cfg(feature = "demo")]
+pub(crate) fn demo_export_key(path: &Path) {
+    with(|c| {
+        let selected = c.state.borrow().selected;
+        if let Some(id) = selected {
+            c.write_key(id, path);
+        }
+    });
+}
+
 #[cfg(feature = "demo")]
 pub(crate) fn demo_open(path: PathBuf, password: Option<&str>) {
     with(|c| {
@@ -2478,6 +2856,11 @@ j2k3l-4m5n6",
             }
             // The demo has no use for an item that the vault refuses.
             let _ = vault.add(item);
+        }
+        if let Some(mut key) = ssh::sample("Build server") {
+            key.tags = vec!["work".to_owned()];
+            // The demo has no use for an item that the vault refuses.
+            let _ = vault.add(key);
         }
         {
             let mut state = c.state.borrow_mut();
@@ -2651,6 +3034,8 @@ mod tests {
         session.on_restore_from_backup(|| {});
         session.on_import(|| {});
         session.on_export(|| {});
+        session.on_import_keys(|| {});
+        session.on_export_key(|| {});
         app.show().unwrap();
         app.window().set_size(PhysicalSize::new(1100, 720));
         frame(&window);
@@ -3019,6 +3404,185 @@ mod tests {
         controller().lock();
         turn();
         assert_eq!(find_in_memory(&needles), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn a_lock_leaves_no_copy_of_an_ssh_key() {
+        let (_app, window) = start();
+        let private_key = secret(48, true);
+        let passphrase = secret(28, true);
+        let needles = [Needle::new(&private_key), Needle::new(&passphrase)];
+        let mut item = titled("Server");
+        item.kind = ItemKind::SshKey;
+        item.private_key = private_key.as_bytes().to_vec();
+        passphrase.as_str().clone_into(&mut item.password);
+        let ids = open(vec![item], Some(a_path_without_a_file()));
+        let controller = controller();
+        controller.select(ids.first().copied());
+        controller.reveal(true);
+        frame(&window);
+        controller.edit_item();
+        frame(&window);
+        drop((private_key, passphrase));
+        assert_held(&needles);
+        controller.lock();
+        turn();
+        assert_eq!(find_in_memory(&needles), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn the_details_of_an_ssh_key_show_the_public_key() {
+        let (app, window) = start();
+        let key = ssh::sample("Server").unwrap();
+        let public_key = key.public_key.clone();
+        let ids = open(vec![key], None);
+        controller().select(ids.first().copied());
+        frame(&window);
+        let detail = app.global::<Session>().get_detail();
+        assert!(detail.key);
+        assert_eq!(detail.public_key, public_key.as_str());
+        assert!(detail.fingerprint.starts_with("SHA256:"));
+        assert_eq!(
+            detail.key_file,
+            "Ed25519, OpenSSH format, without a passphrase"
+        );
+        let row = app.global::<Session>().get_items().row_data(0).unwrap();
+        assert!(row.key);
+        assert_eq!(row.subtitle, "Ed25519");
+    }
+
+    #[test]
+    fn the_form_of_an_ssh_key_keeps_the_key_and_checks_the_passphrase() {
+        let (app, window) = start();
+        let mut key = ssh::sample("Server").unwrap();
+        "first passphrase".clone_into(&mut key.password);
+        let key_file = key.private_key.clone();
+        let ids = open(vec![key], None);
+        let controller = controller();
+        controller.select(ids.first().copied());
+        controller.edit_item();
+        frame(&window);
+        let session = app.global::<Session>();
+        let mut draft = session.get_draft();
+        assert!(draft.key);
+        // A form with the same passphrase needs no check, so the save has no thread.
+        draft.title = "Build server".into();
+        session.invoke_save_draft(draft.clone());
+        assert!(!session.get_editing());
+        // The check of a new passphrase runs on a different thread. The test gives its result.
+        controller.edit_item();
+        draft.password = "second passphrase".into();
+        controller.state.borrow_mut().key_draft = Some(draft.clone());
+        controller.finish_key_check(Some(false));
+        assert!(session.get_editing());
+        assert_eq!(session.get_form_error_field(), "password");
+        assert_eq!(session.get_form_error(), text::WRONG_PASSPHRASE);
+        controller.state.borrow_mut().key_draft = Some(draft);
+        controller.finish_key_check(Some(true));
+        assert!(!session.get_editing());
+        let state = controller.state.borrow();
+        let item = state.selected_item().unwrap();
+        assert_eq!(item.title, "Build server");
+        assert_eq!(item.password, "second passphrase");
+        assert_eq!(item.kind, ItemKind::SshKey);
+        assert_eq!(item.private_key, key_file);
+    }
+
+    #[test]
+    fn a_closed_form_drops_the_result_of_the_passphrase_check() {
+        let (app, _window) = start();
+        let ids = open(vec![ssh::sample("Server").unwrap()], None);
+        let controller = controller();
+        controller.select(ids.first().copied());
+        controller.edit_item();
+        let session = app.global::<Session>();
+        let mut draft = session.get_draft();
+        draft.password = "passphrase".into();
+        controller.state.borrow_mut().key_draft = Some(draft);
+        session.invoke_cancel_form();
+        controller.finish_key_check(Some(true));
+        assert_eq!(
+            controller.state.borrow().selected_item().unwrap().password,
+            ""
+        );
+    }
+
+    #[test]
+    fn an_import_adds_an_ssh_key_one_time() {
+        let (app, _window) = start();
+        open(vec![titled("Mail")], None);
+        let controller = controller();
+        let batch = || KeyBatch {
+            items: vec![ssh::sample("Server").unwrap()],
+            ..KeyBatch::default()
+        };
+        controller.finish_key_import(batch());
+        let session = app.global::<Session>();
+        assert_eq!(session.get_toast(), "Imported 1 SSH key");
+        controller.finish_key_import(batch());
+        assert_eq!(session.get_toast(), text::NO_NEW_KEYS);
+        let state = controller.state.borrow();
+        let keys: Vec<&Item> = state
+            .vault
+            .as_ref()
+            .unwrap()
+            .items()
+            .iter()
+            .filter(|item| item.kind == ItemKind::SshKey)
+            .collect();
+        assert_eq!(keys.len(), 1);
+        assert_eq!(state.selected, keys.first().map(|item| item.id));
+    }
+
+    #[test]
+    fn read_keys_takes_the_private_keys_of_a_folder() {
+        let folder = std::env::temp_dir().join(format!("sepal-keys-{}", std::process::id()));
+        // A failed run can leave the folder. A missing folder is the normal case.
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let key = ssh::sample("Server").unwrap();
+        let other_public = format!(
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAEB{}\n",
+            "AQEB".repeat(10)
+        );
+        let files: [(&str, &[u8]); 5] = [
+            ("id_ed25519", &key.private_key),
+            ("id_ed25519.pub", key.public_key.as_bytes()),
+            ("known_hosts", b"example.com ssh-ed25519 AAAA\n"),
+            ("other.pem", &key.private_key),
+            ("other.pem.pub", other_public.as_bytes()),
+        ];
+        for (name, data) in files {
+            std::fs::write(folder.join(name), data).unwrap();
+        }
+        let paths: Vec<PathBuf> = files
+            .iter()
+            .map(|(name, _)| *name)
+            .chain(["missing"])
+            .map(|name| folder.join(name))
+            .collect();
+        let batch = read_keys(&paths);
+        assert_eq!(batch.items.len(), 1);
+        let item = batch.items.first().unwrap();
+        assert_eq!(item.title, "id_ed25519");
+        assert_eq!(item.private_key, key.private_key);
+        assert_eq!(item.public_key, key.public_key);
+        assert_eq!(batch.mismatched, ["other.pem"]);
+        assert_eq!(batch.failed, ["missing"]);
+        assert!(batch.unchecked.is_empty());
+        assert_eq!(
+            batch.note().unwrap(),
+            "Didn't import other.pem. The public key file is for a different private key. \
+             Can't read missing."
+        );
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn export_message_names_the_skipped_ssh_keys() {
+        assert_eq!(export_message(1, 0), "Exported 1 item");
+        assert_eq!(export_message(3, 1), "Exported 3 items, skipped 1 SSH key");
+        assert_eq!(export_message(0, 2), "Exported 0 items, skipped 2 SSH keys");
     }
 
     #[test]

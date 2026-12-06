@@ -81,6 +81,15 @@ export global VaultText {
     out property <string> field-hidden: "Hide value in the details";
     out property <string> show-value: "Show value";
     out property <string> hide-value: "Hide value";
+    out property <string> import-keys: "Import SSH keys…";
+    out property <string> edit-key-title: "Edit SSH key";
+    out property <string> passphrase: "Passphrase";
+    out property <string> public-key: "Public key";
+    out property <string> copy-public-key: "Copy public key";
+    out property <string> fingerprint: "Fingerprint";
+    out property <string> private-key: "Private key";
+    out property <string> export-key: "Export private key…";
+    out property <string> checking: "Checking…";
 }
 
 component SideRow inherits Rectangle {
@@ -344,9 +353,9 @@ component ItemRowView inherits Rectangle {
                         height-of: 28px;
                         radius: 9px;
                         icon: Icons.key-round;
-                        tooltip: VaultText.copy-password;
+                        tooltip: root.entry.key ? VaultText.copy-public-key : VaultText.copy-password;
                         clicked => {
-                            Session.copy-item(root.entry.id, "password");
+                            Session.copy-item(root.entry.id, root.entry.key ? "public-key" : "password");
                         }
                     }
                 }
@@ -592,6 +601,10 @@ component ValueRow inherits Rectangle {
     in property <bool> mono;
     in property <bool> secret;
     in property <bool> revealed;
+    // The value stays on one line. A long value ends with an ellipsis.
+    in property <bool> one-line;
+    // A value without spaces continues on the next line at each character.
+    in property <bool> break-anywhere;
     in property <string> copy-tip: VaultText.copy;
     callback copy();
     callback reveal(bool);
@@ -617,7 +630,8 @@ component ValueRow inherits Rectangle {
                 font-family: root.mono || root.secret ? Theme.mono-font : Theme.ui-font;
                 font-size: Theme.text-base;
                 color: Theme.p.text-primary;
-                wrap: word-wrap;
+                wrap: root.one-line ? no-wrap : root.break-anywhere ? char-wrap : word-wrap;
+                overflow: root.one-line ? elide : clip;
             }
         }
         if root.secret: VerticalLayout {
@@ -641,6 +655,47 @@ component ValueRow inherits Rectangle {
                 accessible-name: VaultText.copy + " " + root.label.to-lowercase();
                 clicked => {
                     root.copy();
+                }
+            }
+        }
+    }
+}
+
+// The row of the private key. It shows what the file is, and never the key.
+component KeyFileRow inherits Rectangle {
+    min-height: 58px;
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 8px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 4px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: 2px;
+            Line {
+                line: 18px;
+                text: VaultText.private-key;
+                font-size: Theme.text-xs;
+                color: Theme.p.text-muted;
+            }
+            Text {
+                text: Session.detail.key-file;
+                font-family: Theme.ui-font;
+                font-size: Theme.text-base;
+                color: Theme.p.text-primary;
+                wrap: word-wrap;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                kind: "icon";
+                icon: Icons.archive;
+                tooltip: VaultText.export-key;
+                clicked => {
+                    Session.export-key();
                 }
             }
         }
@@ -822,6 +877,27 @@ export component DetailView inherits Rectangle {
                     text: tag;
                 }
             }
+            if Session.detail.key: Block {
+                if Session.detail.public-key != "": ValueRow {
+                    label: VaultText.public-key;
+                    value: Session.detail.public-key;
+                    mono: true;
+                    one-line: true;
+                    copy => {
+                        Session.copy("public-key");
+                    }
+                }
+                if Session.detail.fingerprint != "": ValueRow {
+                    label: VaultText.fingerprint;
+                    value: Session.detail.fingerprint;
+                    mono: true;
+                    break-anywhere: true;
+                    copy => {
+                        Session.copy("fingerprint");
+                    }
+                }
+                KeyFileRow { }
+            }
             if Session.detail.username != "" || Session.detail.has-password || Session.detail.url != "": Block {
                 if Session.detail.username != "": ValueRow {
                     label: VaultText.username;
@@ -832,7 +908,7 @@ export component DetailView inherits Rectangle {
                     }
                 }
                 if Session.detail.has-password: ValueRow {
-                    label: VaultText.password;
+                    label: Session.detail.key ? VaultText.passphrase : VaultText.password;
                     value: Session.detail.password;
                     secret: true;
                     revealed: Session.detail.revealed;
@@ -1443,6 +1519,19 @@ export component FormView inherits Rectangle {
                 font-weight: 600;
                 color: Theme.p.text-primary;
             }
+            // An SSH key item comes from a key file, so the form of a new item offers the import.
+            if root.item-id == "": VerticalLayout {
+                alignment: center;
+                Button {
+                    kind: "ghost";
+                    text: VaultText.import-keys;
+                    icon: Icons.key-round;
+                    clicked => {
+                        Session.cancel-form();
+                        Session.import-keys();
+                    }
+                }
+            }
         }
         form-scroll := Scroll {
             vertical-stretch: 1;
@@ -1606,6 +1695,160 @@ export component FormView inherits Rectangle {
     }
 }
 
+// The form of an SSH key item. The private key and the public key come from the key files, so the
+// form has no fields for them.
+export component KeyFormView inherits Rectangle {
+    property <bool> favorite: Session.draft.favorite;
+    function save() {
+        if !Session.busy {
+            Session.save-draft({
+                id: Session.draft.id,
+                title: title.text,
+                username: Session.draft.username,
+                password: passphrase.text,
+                url: Session.draft.url,
+                otp: Session.draft.otp,
+                tags: tags.text,
+                notes: notes.text,
+                favorite: root.favorite,
+                key: true,
+            });
+        }
+    }
+    init => {
+        title.text = Session.draft.title;
+        passphrase.text = Session.draft.password;
+        tags.text = Session.draft.tags;
+        notes.text = Session.draft.notes;
+        title.focus-input();
+    }
+    // Esc and Ctrl+Enter of the fields reach this scope.
+    FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                Session.cancel-form();
+                return accept;
+            }
+            if event.modifiers.control && event.text == Key.Return {
+                root.save();
+                return accept;
+            }
+            reject
+        }
+        VerticalLayout {
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 16px;
+                padding-top: 4px;
+                padding-bottom: 4px;
+                spacing: 6px;
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        kind: "icon";
+                        icon: Icons.chevron-left;
+                        tooltip: VaultText.cancel + " (Esc)";
+                        clicked => {
+                            Session.cancel-form();
+                        }
+                    }
+                }
+                Line {
+                    line: 40px;
+                    horizontal-stretch: 1;
+                    text: VaultText.edit-key-title;
+                    font-size: Theme.text-md;
+                    font-weight: 600;
+                    color: Theme.p.text-primary;
+                }
+            }
+            Scroll {
+                vertical-stretch: 1;
+                content-height: fields.preferred-height;
+                fields := VerticalLayout {
+                    width: min(680px, parent.width);
+                    alignment: start;
+                    padding: 20px;
+                    padding-top: 8px;
+                    spacing: 16px;
+                    FormRow {
+                        label: VaultText.title;
+                        title := Field {
+                            label: VaultText.title;
+                            invalid: Session.form-error-field == "title" && Session.form-error != "";
+                        }
+                        if Session.form-error-field == "title" && Session.form-error != "": FormError {
+                            text: Session.form-error;
+                        }
+                    }
+                    FormRow {
+                        label: VaultText.passphrase;
+                        passphrase := PasswordField {
+                            label: VaultText.passphrase;
+                            invalid: Session.form-error-field == "password" && Session.form-error != "";
+                        }
+                        if Session.form-error-field == "password" && Session.form-error != "": FormError {
+                            text: Session.form-error;
+                        }
+                    }
+                    FormRow {
+                        label: VaultText.tags;
+                        tags := Field {
+                            label: VaultText.tags;
+                            placeholder: VaultText.tags-placeholder;
+                        }
+                    }
+                    FormRow {
+                        label: VaultText.notes;
+                        notes := TextArea {
+                            label: VaultText.notes;
+                        }
+                    }
+                    SwitchRow {
+                        label: VaultText.favorite;
+                        checked: root.favorite;
+                        toggled(value) => {
+                            root.favorite = value;
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                height: 64px;
+                HorizontalLayout {
+                    padding-left: 20px;
+                    padding-right: 16px;
+                    spacing: 8px;
+                    alignment: end;
+                    VerticalLayout {
+                        alignment: center;
+                        Button {
+                            kind: "ghost";
+                            text: VaultText.cancel;
+                            key: "Esc";
+                            clicked => {
+                                Session.cancel-form();
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Button {
+                            kind: "primary";
+                            text: Session.busy ? VaultText.checking : VaultText.save;
+                            key: "Ctrl+Enter";
+                            enabled: !Session.busy;
+                            clicked => {
+                                root.save();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 export component WorkArea inherits Rectangle {
     // The details panel shows only an item or the item form. Without them, the list takes the
     // full width.
@@ -1758,7 +2001,8 @@ export component WorkArea inherits Rectangle {
         }
         if Theme.compact && !Session.settings-open: Rectangle {
             vertical-stretch: 1;
-            if Session.editing: FormView { }
+            if Session.editing && !Session.draft.key: FormView { }
+            if Session.editing && Session.draft.key: KeyFormView { }
             if !Session.editing && Session.selected != "": DetailView {
                 with-back: true;
             }
@@ -1777,7 +2021,8 @@ export component WorkArea inherits Rectangle {
                 max-width: 560px;
                 border-radius: Theme.radius-surface - 6px;
                 background: Theme.p.bg-surface.with-alpha(0.45);
-                if Session.editing: FormView { }
+                if Session.editing && !Session.draft.key: FormView { }
+                if Session.editing && Session.draft.key: KeyFormView { }
                 if !Session.editing: DetailView { }
             }
         }

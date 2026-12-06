@@ -1,2 +1,6 @@
 [files]
 extend-exclude = ["Cargo.lock", "app/ui/fonts/**"]
+
+[default]
+# The pattern is an entry of a Windows access list. The entry names an account with two letters.
+extend-ignore-re = ["\\(A;[A-Z;]*\\)"]

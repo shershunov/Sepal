@@ -102,8 +102,16 @@ opt-level = 3
 opt-level = 3
 [profile.release.package.sha2]
 opt-level = 3
+[profile.release.package.bcrypt-pbkdf]
+opt-level = 3
+[profile.release.package.blowfish]
+opt-level = 3
 
 [profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.bcrypt-pbkdf]
+opt-level = 3
+[profile.dev.package.blowfish]
 opt-level = 3
 [profile.dev.package.blake2]
 opt-level = 3

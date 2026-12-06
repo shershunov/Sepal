@@ -1,7 +1,7 @@
 //! The CSV import finds the columns by name. The column names of Bitwarden, Chromium browsers,
 //! Firefox, KeePassXC and 1Password map to the same fields.
 
-use sepal_core::{CustomField, Item};
+use sepal_core::{CustomField, Item, ItemKind};
 use zeroize::Zeroizing;
 
 use crate::view;
@@ -303,23 +303,26 @@ pub(crate) fn parse_keepass(data: &[u8], password: &str) -> Result<Vec<Item>, Im
     Ok(items)
 }
 
-/// Returns true if the vault has an item with the same title, user name, password and website.
+/// Returns true if the vault has an item with the same kind, title, user name, password and
+/// website.
 pub(crate) fn is_known(item: &Item, known: &[Item]) -> bool {
     known.iter().any(|other| {
-        other.title == item.title
+        other.kind == item.kind
+            && other.title == item.title
             && other.username == item.username
             && other.password == item.password
             && other.url == item.url
     })
 }
 
-/// Returns the items as a CSV file. The file holds the passwords as plain text.
+/// Returns the items as a CSV file. The file holds the passwords as plain text. An SSH key item
+/// stays out: a CSV file has no column for a key file, and the private key has its own export.
 pub(crate) fn export(items: &[Item]) -> Result<Zeroizing<Vec<u8>>, csv::Error> {
     let mut writer = csv::Writer::from_writer(Vec::new());
     writer.write_record([
         "Title", "Username", "Password", "URL", "Notes", "TOTP", "Tags", "Favorite", "Fields",
     ])?;
-    for item in items {
+    for item in items.iter().filter(|item| item.kind != ItemKind::SshKey) {
         let fields = Zeroizing::new(fields_text(&item.fields));
         writer.write_record([
             item.title.as_str(),
@@ -555,5 +558,27 @@ mod tests {
         let again = parse(&exported).unwrap();
         assert_eq!(again, items);
         assert!(is_known(again.first().unwrap(), &items));
+    }
+
+    #[test]
+    fn export_leaves_the_ssh_keys_out() {
+        let mut login = Item::default();
+        login.title = "Mail".to_owned();
+        login.password = "pw".to_owned();
+        let mut key = Item::default();
+        key.kind = ItemKind::SshKey;
+        key.title = "Server".to_owned();
+        key.password = "passphrase".to_owned();
+        key.private_key = b"private key file".to_vec();
+        let exported = export(&[login, key.clone()]).unwrap();
+        let again = parse(&exported).unwrap();
+        assert_eq!(titles(&again), ["Mail"]);
+        let text = String::from_utf8_lossy(&exported);
+        assert!(!text.contains("passphrase") && !text.contains("private key file"));
+        // A login with the title of the key is a different item.
+        let mut same_title = Item::default();
+        same_title.title = "Server".to_owned();
+        same_title.password = "passphrase".to_owned();
+        assert!(!is_known(&same_title, &[key]));
     }
 }

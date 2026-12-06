@@ -1,4 +1,4 @@
-use sepal_core::{Item, ItemId};
+use sepal_core::{Item, ItemId, ItemKind};
 
 use crate::view::{self, Filter};
 
@@ -13,7 +13,9 @@ pub(crate) enum Action {
     Delete,
     Filter(Filter),
     Import,
+    ImportKeys,
     Export,
+    ExportKey,
     Settings,
     About,
     Lock,
@@ -43,6 +45,10 @@ mod text {
     pub(super) const SHOW: &str = "Show";
     pub(super) const LOCK: &str = "Lock";
     pub(super) const IMPORT: &str = "Import items…";
+    pub(super) const IMPORT_KEYS: &str = "Import SSH keys…";
+    pub(super) const COPY_PASSPHRASE: &str = "Copy passphrase";
+    pub(super) const COPY_PUBLIC_KEY: &str = "Copy public key";
+    pub(super) const EXPORT_KEY: &str = "Export private key…";
     pub(super) const EXPORT: &str = "Export items…";
     pub(super) const SETTINGS: &str = "Open settings";
     pub(super) const ABOUT: &str = "About Sepal";
@@ -69,13 +75,25 @@ fn actions(items: &[Item], selected: Option<&Item>) -> Vec<Entry> {
             title.clone_into(&mut row.detail);
             actions.push(row);
         };
-        if !item.password.is_empty() {
+        let key = item.kind == ItemKind::SshKey;
+        if key && !item.public_key.is_empty() {
             with_title(
-                Action::Copy("password"),
-                text::COPY_PASSWORD,
+                Action::Copy("public-key"),
+                text::COPY_PUBLIC_KEY,
                 "copy",
-                "Ctrl+C",
+                "",
             );
+        }
+        if !item.password.is_empty() {
+            let label = if key {
+                text::COPY_PASSPHRASE
+            } else {
+                text::COPY_PASSWORD
+            };
+            with_title(Action::Copy("password"), label, "copy", "Ctrl+C");
+        }
+        if key && !item.private_key.is_empty() {
+            with_title(Action::ExportKey, text::EXPORT_KEY, "export", "");
         }
         if !item.username.is_empty() {
             with_title(
@@ -120,6 +138,7 @@ fn actions(items: &[Item], selected: Option<&Item>) -> Vec<Entry> {
         actions.push(entry(Action::Filter(filter), label, icon, ""));
     }
     actions.push(entry(Action::Import, text::IMPORT, "import", ""));
+    actions.push(entry(Action::ImportKeys, text::IMPORT_KEYS, "import", ""));
     if !items.is_empty() {
         actions.push(entry(Action::Export, text::EXPORT, "export", ""));
     }
@@ -191,6 +210,7 @@ mod tests {
                 "Show one-time codes",
                 "Show tag work",
                 "Import items…",
+                "Import SSH keys…",
                 "Export items…",
                 "Open settings",
                 "About Sepal",
@@ -205,6 +225,22 @@ mod tests {
         let rows = entries(&items, items.first(), "copy");
         assert_eq!(labels(&rows), ["Copy password", "Copy user name"]);
         assert_eq!(rows.first().map(|row| row.detail.as_str()), Some("Mail"));
+    }
+
+    #[test]
+    fn a_selected_ssh_key_adds_the_key_actions() {
+        let mut key = item("Server", "", &[]);
+        key.kind = ItemKind::SshKey;
+        key.private_key = b"key file".to_vec();
+        key.public_key = "ssh-ed25519 AAAA".to_owned();
+        let items = [key];
+        let rows = entries(&items, items.first(), "copy");
+        assert_eq!(labels(&rows), ["Copy public key", "Copy passphrase"]);
+        let rows = entries(&items, items.first(), "key");
+        assert_eq!(
+            labels(&rows),
+            ["Copy public key", "Export private key…", "Import SSH keys…"]
+        );
     }
 
     #[test]
