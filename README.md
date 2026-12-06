@@ -167,7 +167,7 @@ cargo build -p sepal --release --locked
 
 ## License
 
-The application in the folder `app` is licensed under the GNU General Public License, version 3 or any later version. The text is in [LICENSE](LICENSE). The core library `sepal-core` in the folder `core` has two licenses, the MIT License and the Apache License 2.0, and you select one of them. Their texts are in [core/LICENSE-MIT](core/LICENSE-MIT) and [core/LICENSE-APACHE](core/LICENSE-APACHE). The other files of the repository have the license of the application, with two exceptions in `app`. The fonts Onest and Geist Mono have the SIL Open Font License 1.1, and the Lucide icon data has the ISC License. Their license files are in `app/ui/fonts` and `app/licenses`.
+The application in the folder `app` is licensed under the GNU General Public License, version 3 or any later version. The text is in [LICENSE](LICENSE). The core library `sepal-core` in the folder `core` has two licenses, the MIT License and the Apache License 2.0, and you select one of them. Their texts are in [core/LICENSE-MIT](core/LICENSE-MIT) and [core/LICENSE-APACHE](core/LICENSE-APACHE). The list of common passwords `core/data/common-passwords.txt` comes from SecLists and has the MIT License of SecLists, in [core/data/LICENSE-SecLists.txt](core/data/LICENSE-SecLists.txt). The other files of the repository have the license of the application, with two exceptions in `app`. The fonts Onest and Geist Mono have the SIL Open Font License 1.1, and the Lucide icon data has the ISC License. Their license files are in `app/ui/fonts` and `app/licenses`.
 
 Copyright 2026 The Sepal authors.
 

@@ -1,5 +1,6 @@
 [files]
-extend-exclude = ["Cargo.lock", "app/ui/fonts/**"]
+# The list of common passwords has many words with spelling errors.
+extend-exclude = ["Cargo.lock", "app/ui/fonts/**", "core/data/common-passwords.txt"]
 
 [default]
 # The pattern is an entry of a Windows access list. The entry names an account with two letters.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Writes the list of the third-party licenses of a release. The first part is the licenses of the
-# crates from cargo about. The second part is the licenses that no crate has a file for: the fonts
-# and the icons.
+# crates from cargo about. The second part is the licenses that no crate has a file for. They cover
+# the fonts, the icons and the list of common passwords.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -18,5 +18,8 @@ cargo about generate --offline about.hbs -o "$out"
   printf '\n================================================================================\n'
   printf 'ISC License\nUsed by: the icons of Lucide\n\n'
   cat app/licenses/LICENSE-lucide.txt
+  printf '\n================================================================================\n'
+  printf 'MIT License\nUsed by: the list of common passwords from SecLists\n\n'
+  cat core/data/LICENSE-SecLists.txt
 } >>"$out"
 echo "$out"

@@ -15,6 +15,7 @@ mod header;
 mod item;
 pub mod otp;
 pub mod store;
+pub mod strength;
 mod stripe;
 mod vault;
 
