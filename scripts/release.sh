@@ -22,6 +22,9 @@ sysroot="$(cygpath -w "$(rustc --print sysroot)")"
 repository="$(cygpath -w "$PWD")"
 separator=$'\x1f'
 CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$cargo_home=cargo"
+for index in "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/; do
+  CARGO_ENCODED_RUSTFLAGS+="$separator--remap-path-prefix=$(cygpath -w "${index%/}")=crates"
+done
 CARGO_ENCODED_RUSTFLAGS+="$separator--remap-path-prefix=$sysroot=rust"
 CARGO_ENCODED_RUSTFLAGS+="$separator--remap-path-prefix=$repository=sepal"
 # A clean Windows has no VCRUNTIME140.dll, so the binary contains the Visual C++ runtime.
