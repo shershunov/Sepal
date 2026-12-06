@@ -274,6 +274,9 @@ export global Session {
         { label: "60", value: 60 },
     ];
     in property <int> clipboard-seconds: 20;
+    in property <bool> hide-from-capture: true;
+    // The command line of this run has --allow-screencapture.
+    in property <bool> capture-allowed;
     in property <[Choice]> cost-options: [
         { label: "Standard", value: 0 },
         { label: "Strong", value: 1 },
@@ -291,6 +294,7 @@ export global Session {
     callback set-lock-minutes(int);
     callback set-clipboard-seconds(int);
     callback set-key-hints(bool);
+    callback set-hide-from-capture(bool);
     callback change-password(string, string, string);
     callback restore-backup(int);
 

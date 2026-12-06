@@ -211,6 +211,8 @@ impl PasswordChange {
 pub(crate) struct Controller {
     app: slint::Weak<AppWindow>,
     state: RefCell<State>,
+    /// The command line of this run has `--allow-screencapture`.
+    capture_allowed: bool,
     items: Rc<VecModel<ItemRow>>,
     sections: Rc<VecModel<SideEntry>>,
     tags: Rc<VecModel<SideEntry>>,
@@ -2274,6 +2276,17 @@ impl Controller {
         self.save_settings();
     }
 
+    fn set_hide_from_capture(&self, on: bool) {
+        self.state.borrow_mut().settings.hide_from_capture = on;
+        if let Some(app) = self.app() {
+            app.global::<Session>().set_hide_from_capture(on);
+            let hide = hides_from_capture(on, self.capture_allowed);
+            app.window()
+                .with_winit_window(|window| window.set_content_protected(hide));
+        }
+        self.save_settings();
+    }
+
     fn set_group_by_tag(&self, on: bool) {
         self.state.borrow_mut().settings.group_by_tag = on;
         if let Some(app) = self.app() {
@@ -2502,7 +2515,14 @@ impl Controller {
     }
 }
 
-pub(crate) fn connect(app: &AppWindow, settings: Settings) {
+/// Tells if the window hides from screen capture. The option `--allow-screencapture` keeps the
+/// window visible until Sepal closes. The demo window also stays visible, so a check of the look
+/// can take a picture of it.
+pub(crate) fn hides_from_capture(setting: bool, capture_allowed: bool) -> bool {
+    setting && !capture_allowed && !cfg!(feature = "demo")
+}
+
+pub(crate) fn connect(app: &AppWindow, settings: Settings, capture_allowed: bool) {
     app.global::<Theme>().set_key_hints(settings.key_hints);
     app.global::<Backdrop>()
         .on_render(|width, height, center_x, center_y, scale| {
@@ -2511,6 +2531,8 @@ pub(crate) fn connect(app: &AppWindow, settings: Settings) {
     let session = app.global::<Session>();
     session.set_version(env!("CARGO_PKG_VERSION").into());
     session.set_group_by_tag(settings.group_by_tag);
+    session.set_hide_from_capture(settings.hide_from_capture);
+    session.set_capture_allowed(capture_allowed);
     let saved = &settings.generator;
     session.set_gen(GenOptions {
         length: i32::try_from(saved.length).unwrap_or(20),
@@ -2527,6 +2549,7 @@ pub(crate) fn connect(app: &AppWindow, settings: Settings) {
             settings,
             ..State::default()
         }),
+        capture_allowed,
         items: Rc::new(VecModel::default()),
         sections: Rc::new(VecModel::default()),
         tags: Rc::new(VecModel::default()),
@@ -2650,6 +2673,7 @@ pub(crate) fn connect(app: &AppWindow, settings: Settings) {
     session.on_set_lock_minutes(|minutes| with(|c| c.set_lock_minutes(minutes)));
     session.on_set_clipboard_seconds(|seconds| with(|c| c.set_clipboard_seconds(seconds)));
     session.on_set_key_hints(|on| with(|c| c.set_key_hints(on)));
+    session.on_set_hide_from_capture(|on| with(|c| c.set_hide_from_capture(on)));
     session.on_change_password(|current, new, repeat| {
         with(|c| c.change_password(&current, &new, &repeat));
     });
@@ -3116,6 +3140,7 @@ mod tests {
                 lock_minutes: 0,
                 ..Settings::default()
             },
+            false,
         );
         controller().timer.stop();
         // A test never opens a file dialog of Windows.

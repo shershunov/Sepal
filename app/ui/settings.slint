@@ -13,6 +13,10 @@ export global SettingsText {
     out property <string> security: "Lock and clipboard";
     out property <string> lock-after: "Lock after (min)";
     out property <string> clear-after: "Clear clipboard after (s)";
+    out property <string> capture: "Screen capture";
+    out property <string> hide-from-capture: "Hide Sepal from screen capture";
+    out property <string> capture-hint: "Screenshots, screen recordings, screen sharing and Recall do not show the window. If remote access does not show the window, start Sepal with --allow-screencapture.";
+    out property <string> capture-allowed: "Sepal started with --allow-screencapture. Until Sepal closes, screen capture shows the window.";
     out property <string> password: "Master password";
     out property <string> current: "Current";
     out property <string> current-long: "Current master password";
@@ -308,6 +312,26 @@ export component SettingsView inherits Rectangle {
                             chosen(value) => {
                                 Session.set-clipboard-seconds(value);
                             }
+                        }
+                    }
+                }
+                Section {
+                    title: SettingsText.capture;
+                    VerticalLayout {
+                        spacing: 6px;
+                        SwitchRow {
+                            label: SettingsText.hide-from-capture;
+                            checked: Session.hide-from-capture;
+                            toggled(value) => {
+                                Session.set-hide-from-capture(value);
+                            }
+                        }
+                        Text {
+                            text: Session.capture-allowed ? SettingsText.capture-allowed : SettingsText.capture-hint;
+                            font-family: Theme.ui-font;
+                            font-size: Theme.text-xs;
+                            color: Session.capture-allowed ? Theme.p.warning-ink : Theme.p.text-muted;
+                            wrap: word-wrap;
                         }
                     }
                 }

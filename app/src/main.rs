@@ -29,11 +29,16 @@ mod ui {
 
 pub(crate) use ui::*;
 
+const ALLOW_CAPTURE: &str = "--allow-screencapture";
+
 fn main() -> Result<(), slint::PlatformError> {
+    let settings = settings::load();
+    let capture_allowed = std::env::args_os().skip(1).any(|arg| arg == ALLOW_CAPTURE);
+    let hide = controller::hides_from_capture(settings.hide_from_capture, capture_allowed);
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name("software".into())
-        .with_winit_window_attributes_hook(|attributes| {
+        .with_winit_window_attributes_hook(move |attributes| {
             use slint::winit_030::winit::dpi::PhysicalSize;
             use slint::winit_030::winit::platform::windows::{
                 IconExtWindows as _, WindowAttributesExtWindows as _,
@@ -45,7 +50,8 @@ fn main() -> Result<(), slint::PlatformError> {
             let attributes = attributes
                 .with_undecorated_shadow(true)
                 .with_window_icon(icon(small))
-                .with_taskbar_icon(icon(large));
+                .with_taskbar_icon(icon(large))
+                .with_content_protected(hide);
             // A check of the look can run while a person uses the computer. The demo window does
             // not take the focus, so it gets no key input.
             #[cfg(feature = "demo")]
@@ -53,10 +59,9 @@ fn main() -> Result<(), slint::PlatformError> {
             attributes
         })
         .select()?;
-    let settings = settings::load();
     let app = AppWindow::new()?;
     theme::apply(&app, &settings.scheme);
-    controller::connect(&app, settings);
+    controller::connect(&app, settings, capture_allowed);
     #[cfg(feature = "demo")]
     demo_window(&app);
     app.show()?;
