@@ -22,7 +22,7 @@
   <img src="docs/images/main.png" width="820" alt="The main window of Sepal: the item list and one item with a one-time code">
 </p>
 
-You select the folder for the vault file. Sepal does not use the network. It runs from one file, `sepal.exe`, of about 15 MB, and keeps its settings and the path of the last vault in `%APPDATA%\Sepal\settings.json`.
+You select the folder for the vault file. Sepal does not use the network. It runs from one file, `sepal.exe`, of about 10 MB, and keeps its settings and the path of the last vault in `%APPDATA%\Sepal\settings.json`.
 
 Sepal adds parity data to the vault file. If a part of the file has damage, Sepal restores the damaged bytes from the parity data. The section [Damage resistance](#damage-resistance) gives the limits.
 
