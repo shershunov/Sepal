@@ -83,13 +83,13 @@ fn open_rejects_a_newer_format_version() {
     let (file, _) = vault_with_items(1);
     let (header, _) = header::join(&header::probe(&file), &header::Probe::default()).unwrap();
     let mut newer = header.encode();
-    *newer.get_mut(8).unwrap() = 2;
+    *newer.get_mut(8).unwrap() = 3;
     let len = newer.len() - 4;
     let crc = crate::codec::crc32(&[newer.get(..len).unwrap()]).to_le_bytes();
     newer.get_mut(len..).unwrap().copy_from_slice(&crc);
     assert_eq!(
         Vault::open(&newer, PASSWORD).err(),
-        Some(OpenError::UnsupportedVersion(2))
+        Some(OpenError::UnsupportedVersion(3))
     );
 }
 

@@ -1,4 +1,4 @@
-# Vault file format, version 1
+# Vault file format, version 2
 
 All integers are little-endian. A CRC-32 is the IEEE CRC-32 of zlib.
 
@@ -18,7 +18,7 @@ The reader accepts a file of 1 GiB or less.
 | Field | Size | Value |
 |---|---|---|
 | Magic | 8 | `SEPALVLT` |
-| Version | 2 | 1 |
+| Version | 2 | 2 |
 | Length | 2 | The length of the header copy in bytes |
 | Vault ID | 16 | Random bytes |
 | Generation | 8 | Increases at each save |
@@ -38,19 +38,22 @@ The fixed fields and each key slot have their own CRC-32, so the reader can join
 
 | Field | Size | Value |
 |---|---|---|
-| Kind | 1 | 1: master password |
+| Kind | 1 | 2: master password with a key commitment |
 | Memory | 4 | Argon2id memory in KiB |
 | Passes | 4 | Argon2id passes |
 | Lanes | 4 | Argon2id lanes |
 | Salt | 32 | Random bytes |
-| Nonce | 24 | Random bytes |
+| Commitment | 24 | The key commitment |
 | Wrapped key | 48 | The encrypted data-encryption key (32 bytes) and the tag (16 bytes) |
 | Slot CRC | 4 | The CRC-32 of the previous fields of the slot |
 
 To open a slot:
 
-1. Argon2id (version 0x13) derives a 32-byte key from the master password, the salt, and the cost of the slot.
-2. XChaCha20-Poly1305 decrypts the wrapped key with that key and the nonce.
+1. The master password goes into Argon2id as the UTF-8 bytes of its NFC form, the canonical composition of Unicode. Thus a text with combining accents and its composed form give the same key.
+2. Argon2id (version 0x13) derives 56 bytes from the password, the salt, and the cost of the slot. The first 32 bytes are the key. The last 24 bytes must be equal to the commitment of the slot.
+3. XChaCha20-Poly1305 decrypts the wrapped key with that key and a nonce of 24 zero bytes. Each slot has a new random salt, so its key encrypts one message only.
+
+The commitment makes the slot open with one password only. Two passwords give the same commitment with a probability of 2^-192. XChaCha20-Poly1305 alone does not commit to its key: one wrapped key can decrypt correctly under more than one key.
 
 The associated data of the decryption is `sepal key slot`, the magic, the version, the vault ID, the kind, the memory, the passes, the lanes, and the salt. The result is the data-encryption key: 32 bytes.
 

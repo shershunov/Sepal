@@ -349,7 +349,7 @@ pub(crate) fn decode(layout: &Layout, file: &[u8], start: usize) -> Decoded {
     decoded
 }
 
-/// Returns the restored data shards of a stripe, or `None` if too many shards are damaged.
+/// Returns the restored data shards of a stripe, or `None` if too many shards have damage.
 fn restore(layout: &Layout, shards: &[Option<&[u8]>]) -> Option<Vec<(usize, Vec<u8>)>> {
     let data_shards = usize::from(layout.data_shards);
     let mut decoder = ReedSolomonDecoder::new(

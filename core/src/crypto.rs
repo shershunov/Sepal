@@ -7,8 +7,16 @@ pub(crate) const KEY_LEN: usize = 32;
 pub(crate) const NONCE_LEN: usize = 24;
 pub(crate) const TAG_LEN: usize = 16;
 pub(crate) const SALT_LEN: usize = 32;
+/// The length of the key commitment in a key slot of kind 2. It fills the place of the nonce.
+pub(crate) const COMMITMENT_LEN: usize = NONCE_LEN;
 
-pub(crate) type Key = Zeroizing<[u8; KEY_LEN]>;
+/// A key on the heap. A move of a value with a key copies only the address. Thus the stack gets no
+/// copy of the key.
+pub(crate) type Key = Box<Zeroizing<[u8; KEY_LEN]>>;
+
+pub(crate) fn empty_key() -> Key {
+    Box::new(Zeroizing::new([0; KEY_LEN]))
+}
 
 /// The Argon2id cost of a key slot. `iterations` is the number of passes, and `parallelism` is the
 /// number of lanes.
@@ -71,11 +79,12 @@ pub(crate) enum CryptoError {
     Authentication,
 }
 
-pub(crate) fn derive_key(
+fn argon2(
     password: &[u8],
     salt: &[u8; SALT_LEN],
     kdf: KdfParams,
-) -> Result<Key, CryptoError> {
+    out: &mut [u8],
+) -> Result<(), CryptoError> {
     if !kdf.is_supported() {
         return Err(CryptoError::UnsupportedKdf);
     }
@@ -83,14 +92,39 @@ pub(crate) fn derive_key(
         kdf.memory_kib,
         kdf.iterations,
         kdf.parallelism,
-        Some(KEY_LEN),
+        Some(out.len()),
     )
     .map_err(|_| CryptoError::UnsupportedKdf)?;
-    let mut key = Zeroizing::new([0; KEY_LEN]);
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-        .hash_password_into(password, salt, key.as_mut())
-        .map_err(|_| CryptoError::Kdf)?;
+        .hash_password_into(password, salt, out)
+        .map_err(|_| CryptoError::Kdf)
+}
+
+/// Derives the key of a key slot of kind 1.
+pub(crate) fn derive_key(
+    password: &[u8],
+    salt: &[u8; SALT_LEN],
+    kdf: KdfParams,
+) -> Result<Key, CryptoError> {
+    let mut key = empty_key();
+    argon2(password, salt, kdf, &mut key[..])?;
     Ok(key)
+}
+
+/// Derives the key and the key commitment of a key slot of kind 2. Two passwords give the same
+/// commitment with a probability of 2^-192.
+pub(crate) fn derive_committed_key(
+    password: &[u8],
+    salt: &[u8; SALT_LEN],
+    kdf: KdfParams,
+) -> Result<(Key, [u8; COMMITMENT_LEN]), CryptoError> {
+    let mut output = Box::new(Zeroizing::new([0; KEY_LEN + COMMITMENT_LEN]));
+    argon2(password, salt, kdf, &mut output[..])?;
+    let (key_part, commitment_part) = output.split_at_checked(KEY_LEN).ok_or(CryptoError::Kdf)?;
+    let mut key = empty_key();
+    key.copy_from_slice(key_part);
+    let commitment = commitment_part.try_into().map_err(|_| CryptoError::Kdf)?;
+    Ok((key, commitment))
 }
 
 pub(crate) fn random<const N: usize>() -> Result<[u8; N], CryptoError> {
@@ -100,13 +134,13 @@ pub(crate) fn random<const N: usize>() -> Result<[u8; N], CryptoError> {
 }
 
 pub(crate) fn random_key() -> Result<Key, CryptoError> {
-    let mut key = Zeroizing::new([0; KEY_LEN]);
-    getrandom::fill(key.as_mut()).map_err(|_| CryptoError::Random)?;
+    let mut key = empty_key();
+    getrandom::fill(&mut key[..]).map_err(|_| CryptoError::Random)?;
     Ok(key)
 }
 
 fn cipher(key: &Key) -> XChaCha20Poly1305 {
-    XChaCha20Poly1305::new(<&chacha20poly1305::Key>::from(&**key))
+    XChaCha20Poly1305::new(<&chacha20poly1305::Key>::from(&***key))
 }
 
 /// Encrypts with a random nonce. The result is the nonce and the ciphertext with its tag.
@@ -126,6 +160,20 @@ pub(crate) fn seal(
         )
         .map_err(|_| CryptoError::Authentication)?;
     Ok((nonce, ciphertext))
+}
+
+/// Encrypts with the nonce zero. Use it only with a key that encrypts one message. A key slot has
+/// such a key, because each slot gets a new random salt.
+pub(crate) fn seal_once(key: &Key, aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, CryptoError> {
+    cipher(key)
+        .encrypt(
+            &XNonce::from([0; NONCE_LEN]),
+            Payload {
+                msg: plaintext,
+                aad,
+            },
+        )
+        .map_err(|_| CryptoError::Authentication)
 }
 
 pub(crate) fn open(

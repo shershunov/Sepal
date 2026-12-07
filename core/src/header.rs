@@ -8,11 +8,12 @@ use crate::stripe::Layout;
 
 pub(crate) const MAGIC: [u8; 8] = *b"SEPALVLT";
 const FOOTER_MAGIC: [u8; 8] = *b"SEPALEND";
-pub(crate) const VERSION: u16 = 1;
+/// The writer writes this format version. The reader also reads `OLDEST_VERSION`.
+pub(crate) const VERSION: u16 = 2;
+pub(crate) const OLDEST_VERSION: u16 = 1;
 pub(crate) const FOOTER_LEN: usize = 16;
-const SLOT_PASSWORD: u8 = 1;
 const MAX_SLOTS: usize = 8;
-/// The length in bytes of the search range at the end of the file. If the footer is damaged,
+/// The length in bytes of the search range at the end of the file. If the footer has damage,
 /// the reader looks for the last copy there.
 const TAIL_SEARCH: usize = 64 * 1024;
 
@@ -21,25 +22,56 @@ const START_LEN: usize = 8 + 2 + 2;
 const FIXED_LEN: usize = 16 + 8 + 8 + 4 + 2 + 2 + 4 + 1 + CRC_LEN;
 const SLOT_LEN: usize = 1 + 12 + SALT_LEN + NONCE_LEN + KEY_LEN + TAG_LEN + CRC_LEN;
 
+/// The kind of a key slot. The two kinds have the same layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SlotKind {
+    /// The master password. The slot holds the random nonce of the encryption. Format version 1
+    /// has only this kind.
+    Password = 1,
+    /// The master password with a key commitment. The slot holds the commitment in the place of
+    /// the nonce, and the nonce is zero. The password goes into Argon2 in its NFC form.
+    CommittedPassword = 2,
+}
+
+impl SlotKind {
+    const fn from_u8(value: u8) -> Option<Self> {
+        match value {
+            1 => Some(Self::Password),
+            2 => Some(Self::CommittedPassword),
+            _ => None,
+        }
+    }
+
+    /// The first format version with the kind. The associated data of the slot contains it.
+    const fn version(self) -> u16 {
+        match self {
+            Self::Password => 1,
+            Self::CommittedPassword => 2,
+        }
+    }
+}
+
 /// A copy of the data-encryption key, encrypted with a key from the master password.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct KeySlot {
+    pub(crate) kind: SlotKind,
     pub(crate) kdf: KdfParams,
     pub(crate) salt: [u8; SALT_LEN],
-    pub(crate) nonce: [u8; NONCE_LEN],
+    /// The nonce for kind 1, the key commitment for kind 2.
+    pub(crate) nonce_or_commitment: [u8; NONCE_LEN],
     pub(crate) wrapped: [u8; KEY_LEN + TAG_LEN],
 }
 
 impl KeySlot {
-    /// Returns the associated data of the slot encryption. It binds the slot to the format
-    /// version, the vault ID, the cost and the salt.
+    /// Returns the associated data of the slot encryption. It binds the slot to the kind, the
+    /// version of the kind, the vault ID, the cost and the salt.
     pub(crate) fn aad(&self, vault_id: &[u8; 16]) -> Vec<u8> {
         let mut aad = Vec::with_capacity(64 + SALT_LEN);
         aad.extend_from_slice(b"sepal key slot");
         aad.extend_from_slice(&MAGIC);
-        put_u16(&mut aad, VERSION);
+        put_u16(&mut aad, self.kind.version());
         aad.extend_from_slice(vault_id);
-        put_u8(&mut aad, SLOT_PASSWORD);
+        put_u8(&mut aad, self.kind as u8);
         put_u32(&mut aad, self.kdf.memory_kib);
         put_u32(&mut aad, self.kdf.iterations);
         put_u32(&mut aad, self.kdf.parallelism);
@@ -49,34 +81,33 @@ impl KeySlot {
 
     fn encode(&self, out: &mut Vec<u8>) {
         let start = out.len();
-        put_u8(out, SLOT_PASSWORD);
+        put_u8(out, self.kind as u8);
         put_u32(out, self.kdf.memory_kib);
         put_u32(out, self.kdf.iterations);
         put_u32(out, self.kdf.parallelism);
         out.extend_from_slice(&self.salt);
-        out.extend_from_slice(&self.nonce);
+        out.extend_from_slice(&self.nonce_or_commitment);
         out.extend_from_slice(&self.wrapped);
         let crc = crc32(&[out.get(start..).unwrap_or_default()]);
         put_u32(out, crc);
     }
 
-    /// Reads a slot. Returns `None` for a slot with a wrong CRC. The reader does not check the
-    /// slot kind: version 1 has only the password slot.
+    /// Reads a slot. Returns `None` for a slot with a wrong CRC or an unknown kind.
     fn decode(data: &[u8]) -> Option<Self> {
         let (fields, crc) = data.split_at_checked(SLOT_LEN - CRC_LEN)?;
         if crc != crc32(&[fields]).to_le_bytes() {
             return None;
         }
         let mut reader = Reader::new(fields);
-        reader.u8()?;
         Some(Self {
+            kind: SlotKind::from_u8(reader.u8()?)?,
             kdf: KdfParams {
                 memory_kib: reader.u32()?,
                 iterations: reader.u32()?,
                 parallelism: reader.u32()?,
             },
             salt: reader.array()?,
-            nonce: reader.array()?,
+            nonce_or_commitment: reader.array()?,
             wrapped: reader.array()?,
         })
     }
@@ -166,7 +197,8 @@ impl Fixed {
             },
             slot_count: usize::from(reader.u8()?),
         };
-        (fixed.slot_count <= MAX_SLOTS).then_some(fixed)
+        // A vault always has a key slot. A count of zero is damage with a valid CRC.
+        (1..=MAX_SLOTS).contains(&fixed.slot_count).then_some(fixed)
     }
 }
 
@@ -271,12 +303,30 @@ mod tests {
             generation: 42,
             layout: Layout::for_body(5000).unwrap(),
             slots: vec![KeySlot {
+                kind: SlotKind::CommittedPassword,
                 kdf: KdfParams::TEST,
                 salt: [1; SALT_LEN],
-                nonce: [2; NONCE_LEN],
+                nonce_or_commitment: [2; NONCE_LEN],
                 wrapped: [3; KEY_LEN + TAG_LEN],
             }],
         }
+    }
+
+    #[test]
+    fn probe_drops_a_slot_of_an_unknown_kind() {
+        let mut bytes = sample().encode();
+        let slot_start = START_LEN + FIXED_LEN;
+        *bytes.get_mut(slot_start).unwrap() = 3;
+        let crc = crc32(&[bytes
+            .get(slot_start..slot_start + SLOT_LEN - CRC_LEN)
+            .unwrap()]);
+        bytes
+            .get_mut(slot_start + SLOT_LEN - CRC_LEN..slot_start + SLOT_LEN)
+            .unwrap()
+            .copy_from_slice(&crc.to_le_bytes());
+        let probe = probe(&bytes);
+        assert!(probe.slots.is_empty());
+        assert!(probe.fixed.is_some());
     }
 
     #[test]
@@ -302,6 +352,15 @@ mod tests {
         assert!(last.fixed.is_some() && last.slots.is_empty());
         let (header, _) = join(&first, &last).unwrap();
         assert_eq!(header, sample());
+    }
+
+    #[test]
+    fn probe_refuses_fixed_fields_without_a_key_slot() {
+        let mut header = sample();
+        header.slots.clear();
+        let probe = probe(&header.encode());
+        assert!(probe.fixed.is_none());
+        assert!(!probe.intact);
     }
 
     #[test]
