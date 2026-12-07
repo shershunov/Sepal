@@ -9,5 +9,7 @@ pub(crate) mod file;
 pub(crate) mod frame;
 pub(crate) mod keyboard;
 pub(crate) mod memory;
+pub(crate) mod power;
+pub(crate) mod process;
 pub(crate) mod session;
 pub(crate) mod time;

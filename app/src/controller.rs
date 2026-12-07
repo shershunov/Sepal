@@ -14,8 +14,8 @@ use sepal_core::generator::{self, Options};
 use sepal_core::otp::Otp;
 use sepal_core::strength::{self, Estimate, Level, Weakness};
 use sepal_core::{
-    CustomField, DamageReport, Item, ItemId, ItemKind, KdfParams, OpenError, Opened, RekeyError,
-    RekeyJob, RekeyKeys, Vault, VaultError, store,
+    CustomField, DamageReport, Item, ItemId, ItemKind, KdfParams, OpenError, Opened, PasswordKeys,
+    RekeyError, RekeyJob, RekeyKeys, Vault, VaultError, store,
 };
 use slint::platform::WindowEvent as SlintEvent;
 use slint::winit_030::WinitWindowAccessor as _;
@@ -32,8 +32,8 @@ use crate::ssh;
 use crate::transfer;
 use crate::view::{self, Filter};
 use crate::{
-    AppWindow, Backdrop, BackupRow, Detail, Draft, FieldRow, GenOptions, ItemRow, PaletteRow,
-    SchemeRow, Screen, Session, SideEntry, TextClip, Theme, WindowCtl,
+    AppWindow, Backdrop, BackupRow, Detail, Draft, FieldRow, GenOptions, InputMethod, ItemRow,
+    PaletteRow, SchemeRow, Screen, Session, SideEntry, TextClip, Theme, WindowCtl,
 };
 
 mod text {
@@ -77,6 +77,8 @@ mod text {
     pub(super) const PASSWORD_CHANGED: &str = "Master password changed";
     pub(super) const PROTECTION_CHANGED: &str = "Protection changed";
     pub(super) const ENTER_NEW: &str = "Enter a new master password.";
+    pub(super) const CHECK_FAILED: &str =
+        "Can't check the master password. Close other apps to free memory and try again.";
     pub(super) const CHANGE_FAILED: &str =
         "Can't change the master password. Close other apps to free memory and try again.";
     pub(super) const SAVE_FAILED: &str = "Can't save the vault. The last change is only in memory. Check that the disk has free space and that the file isn't read-only.";
@@ -91,11 +93,14 @@ mod text {
         "Can't save the settings. Sepal will use them until it closes.";
     pub(super) const IMPORT_READ_FAILED: &str =
         "Can't read the file. Close other apps that use it and try again.";
+    pub(super) const IMPORT_TOO_LARGE: &str =
+        "The file is larger than 256 MiB. Select a smaller file.";
     pub(super) const NO_CHARACTERS: &str = "Turn on one or more character types.";
     pub(super) const WEAK: &str = "Weak password. Increase the length.";
     pub(super) const RESTORE_TITLE: &str = "Restore backup";
     pub(super) const RESTORED: &str = "Unlock the restored vault with its master password.";
     pub(super) const SAVE_LOST: &str = "Sepal couldn't save the last change before the lock. The vault file has the earlier version.";
+    pub(super) const OTHER_KEYS: &str = "Another window or computer changed the master password of this vault. Sepal didn't save the last change. Unlock with the new master password.";
     pub(super) const CHANGED_OUTSIDE: &str =
         "Another app changed the vault file. Sepal kept that version as a backup.";
     pub(super) const IMPORT_KEYS_TITLE: &str = "Import SSH keys";
@@ -141,6 +146,9 @@ const MIN_PASSWORD_CHARS: usize = 8;
 const WEAK_BITS: f64 = 70.0;
 const TOAST_TIME: Duration = Duration::from_millis(2500);
 const SAVE_RETRY_TIME: Duration = Duration::from_secs(10);
+/// The longest wait of a suspend for the lock. Windows gives all programs together about two
+/// seconds.
+const SUSPEND_LOCK_TIME: Duration = Duration::from_millis(1500);
 
 #[derive(Default)]
 struct State {
@@ -206,6 +214,17 @@ impl PasswordChange {
         } = self;
         job.run(current.as_bytes(), new.as_bytes())
     }
+}
+
+enum Save {
+    /// The file has the vault. `outside` is true if another program wrote the file before.
+    Written {
+        outside: bool,
+    },
+    Failed,
+    /// The file has other key slots, for example after a change of the master password in another
+    /// window. The file stays as it is.
+    OtherKeys,
 }
 
 pub(crate) struct Controller {
@@ -417,6 +436,15 @@ fn read_limited(path: &Path, limit: usize) -> std::io::Result<Zeroizing<Vec<u8>>
         .take(limit)
         .read_to_end(&mut data)?;
     Ok(data)
+}
+
+/// A file of more than `limit` bytes gives the message about its size.
+fn read_import(path: &Path, limit: usize) -> Result<Zeroizing<Vec<u8>>, &'static str> {
+    match read_limited(path, limit) {
+        Ok(data) if data.len() > limit => Err(text::IMPORT_TOO_LARGE),
+        Ok(data) => Ok(data),
+        Err(_) => Err(text::IMPORT_READ_FAILED),
+    }
 }
 
 /// Reads the selected files and the public key file next to each private key file. A file that
@@ -641,7 +669,8 @@ impl Controller {
         let Some(path) = self.state.borrow().path.clone() else {
             return;
         };
-        let result = store::read(backup).and_then(|bytes| store::save(&path, &bytes));
+        let result = store::read(backup)
+            .and_then(|bytes| store::save(&path, &bytes, crate::os::file::replace));
         let Some(app) = self.app() else { return };
         let session = app.global::<Session>();
         match result {
@@ -844,7 +873,10 @@ impl Controller {
             Ok((opened, stamp)) => {
                 let has_backups = self.has_backups();
                 let note = report_note(&opened.report, has_backups);
-                let repaired = opened.report.is_fully_restored() && !opened.report.is_clean();
+                // A repaired file and a file with key slots of kind 1 get a save at once. A file
+                // with lost data stays as it is until the user changes something.
+                let save_now = opened.report.is_fully_restored()
+                    && (!opened.report.is_clean() || opened.upgraded);
                 {
                     let mut state = self.state.borrow_mut();
                     state.vault = Some(opened.vault);
@@ -856,8 +888,11 @@ impl Controller {
                 session.set_report_loss(loss);
                 session.set_report_backups(loss && has_backups);
                 session.set_can_restore(false);
-                if repaired {
+                if save_now {
                     self.persist();
+                }
+                if self.vault_closed() {
+                    return;
                 }
                 self.enter_vault();
             }
@@ -970,37 +1005,46 @@ impl Controller {
         self.refresh_all();
     }
 
-    /// Writes the vault to its file. Returns true after a successful save. A failure shows a
-    /// message, keeps the vault in memory and sets the time of the next attempt.
-    ///
-    /// If another program wrote the file after the last read or save of Sepal, the save still
-    /// runs. The backup folder then keeps the version of the other program, and a note tells the
-    /// user.
-    fn persist(&self) -> bool {
-        let result = {
-            let mut state = self.state.borrow_mut();
-            let known = state.stamp;
-            let path = state.path.clone();
-            match (state.vault.as_mut(), path) {
-                (Some(vault), Some(path)) => {
-                    let current = store::stamp(&path).ok();
-                    let outside = known.is_some() && current.is_some() && known != current;
-                    let saved = vault
-                        .to_file_bytes()
-                        .map_err(|error| error.to_string())
-                        .and_then(|bytes| {
-                            store::save(&path, &bytes).map_err(|error| error.to_string())
-                        });
-                    if saved.is_ok() {
-                        state.stamp = store::stamp(&path).ok();
-                    }
-                    saved.map(|()| outside)
-                }
-                _ => Ok(false),
-            }
+    /// If another program wrote the file after the last read or save of Sepal, the save still runs.
+    /// The backup folder then keeps the version of that program. A file with other key slots is an
+    /// exception: a save over it puts back the old master password.
+    fn write_vault(&self) -> Save {
+        let mut state = self.state.borrow_mut();
+        let known = state.stamp;
+        let Some(path) = state.path.clone() else {
+            return Save::Written { outside: false };
         };
-        match result {
-            Ok(outside) => {
+        let Some(vault) = state.vault.as_mut() else {
+            return Save::Written { outside: false };
+        };
+        let current = store::stamp(&path).ok();
+        let outside = known.is_some() && current.is_some() && known != current;
+        // A file that Sepal cannot read gets the save. The backup folder keeps that file.
+        if outside && store::read(&path).is_ok_and(|file| vault.file_has_other_keys(&file)) {
+            return Save::OtherKeys;
+        }
+        let saved = vault
+            .to_file_bytes()
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| {
+                store::save(&path, &bytes, crate::os::file::replace)
+                    .map_err(|error| error.to_string())
+            });
+        match saved {
+            Ok(()) => {
+                state.stamp = store::stamp(&path).ok();
+                Save::Written { outside }
+            }
+            Err(_) => Save::Failed,
+        }
+    }
+
+    /// Writes the vault to its file. Returns true after a successful save. A failure shows a
+    /// message, keeps the vault in memory and sets the time of the next attempt. A file with other
+    /// key slots closes the vault, and the unlock view tells the user.
+    fn persist(&self) -> bool {
+        match self.write_vault() {
+            Save::Written { outside } => {
                 let retried = self.state.borrow_mut().save_retry.take().is_some();
                 if let Some(app) = self.app() {
                     let session = app.global::<Session>();
@@ -1019,10 +1063,14 @@ impl Controller {
                 }
                 true
             }
-            Err(_) => {
+            Save::Failed => {
                 self.state.borrow_mut().save_retry =
                     Some(std::time::Instant::now() + SAVE_RETRY_TIME);
                 self.show_error(text::SAVE_FAILED);
+                false
+            }
+            Save::OtherKeys => {
+                self.close_vault(Some(text::OTHER_KEYS));
                 false
             }
         }
@@ -1032,7 +1080,32 @@ impl Controller {
         // A change that is only in memory gets one more save attempt. If it fails, the lock still
         // occurs: an unlocked vault is a larger risk than the loss of the last change.
         let pending = self.state.borrow().save_retry.is_some();
-        let lost = pending && !self.persist();
+        let note = if pending {
+            match self.write_vault() {
+                Save::Written { .. } => None,
+                Save::Failed => Some(text::SAVE_LOST),
+                Save::OtherKeys => Some(text::OTHER_KEYS),
+            }
+        } else {
+            None
+        };
+        self.close_vault(note);
+    }
+
+    /// Locks the vault before Windows suspends or hibernates the computer. Without an open vault,
+    /// the view stays as it is, for example the form of a new vault.
+    fn suspend(&self) {
+        if self.state.borrow().vault.is_some() {
+            self.lock();
+        }
+    }
+
+    fn vault_closed(&self) -> bool {
+        self.state.borrow().vault.is_none()
+    }
+
+    /// Drops the vault and clears its views. The unlock view shows `note`.
+    fn close_vault(&self, note: Option<&str>) {
         {
             let mut state = self.state.borrow_mut();
             state.save_retry = None;
@@ -1072,6 +1145,7 @@ impl Controller {
             session.set_palette_open(false);
             session.set_palette_query(SharedString::new());
             session.set_confirm_export(false);
+            session.set_export_error(SharedString::new());
             session.set_confirm_restore(-1);
             session.set_keepass_open(false);
             session.set_keepass_error(SharedString::new());
@@ -1091,9 +1165,10 @@ impl Controller {
         self.rate_password("");
         self.show_start_screen();
         self.remove_vault_views();
-        if lost && let Some(app) = self.app() {
-            app.global::<Session>()
-                .set_unlock_note(text::SAVE_LOST.into());
+        if let Some(note) = note
+            && let Some(app) = self.app()
+        {
+            app.global::<Session>().set_unlock_note(note.into());
         }
     }
 
@@ -1933,14 +2008,20 @@ impl Controller {
             ) else {
                 return;
             };
-            let data = match std::fs::read(&path) {
-                Ok(data) => Zeroizing::new(data),
-                Err(_) => {
-                    later(|controller| controller.show_error(text::IMPORT_READ_FAILED));
+            let data = match read_import(&path, transfer::MAX_IMPORT_LEN) {
+                Ok(data) => data,
+                Err(message) => {
+                    later(move |controller| controller.show_error(message));
                     return;
                 }
             };
             if transfer::is_keepass(&data) {
+                // A file that the import refuses gets the message before the password dialog.
+                if let Err(error) = transfer::check_keepass(&data) {
+                    let message = error.to_string();
+                    later(move |controller| controller.show_error(&message));
+                    return;
+                }
                 let name = path
                     .file_name()
                     .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
@@ -2033,6 +2114,9 @@ impl Controller {
             return;
         }
         self.persist();
+        if self.vault_closed() {
+            return;
+        }
         self.refresh_all();
         self.toast(&import_message(added, known, "item", "items"));
     }
@@ -2076,6 +2160,9 @@ impl Controller {
         };
         // After a failed save, the note about the save stays.
         let saved = added == 0 || self.persist();
+        if self.vault_closed() {
+            return;
+        }
         if saved && let Some(note) = &note {
             self.show_warning(note);
         }
@@ -2128,7 +2215,7 @@ impl Controller {
             let Some(item) = state.vault.as_ref().and_then(|vault| vault.item(id)) else {
                 return;
             };
-            crate::os::file::write_private(path, &item.private_key)
+            crate::os::file::write_private(path, &item.private_key, true)
         };
         match result {
             Ok(()) => self.toast(text::KEY_EXPORTED),
@@ -2136,7 +2223,67 @@ impl Controller {
         }
     }
 
-    fn export(&self) {
+    /// Checks the master password before an export. Argon2 runs on a different thread. That thread
+    /// gets no key of the vault.
+    fn export(&self, password: &str) {
+        if self.state.borrow().busy {
+            return;
+        }
+        let Some(check) = self
+            .state
+            .borrow()
+            .vault
+            .as_ref()
+            .map(Vault::password_check)
+        else {
+            return;
+        };
+        let password = Zeroizing::new(password.to_owned());
+        self.set_busy(true);
+        std::thread::spawn(move || {
+            let keys = check.run(password.as_bytes());
+            later(move |controller| {
+                if controller.finish_export_check(&keys) {
+                    controller.choose_export_file();
+                }
+            });
+        });
+    }
+
+    /// Applies the check of the master password before an export. Returns true if the file dialog
+    /// of the export can show. A lock or a closed question drops the result.
+    fn finish_export_check(&self, keys: &PasswordKeys) -> bool {
+        self.set_busy(false);
+        let Some(result) = self
+            .state
+            .borrow()
+            .vault
+            .as_ref()
+            .map(|vault| vault.verify_password(keys))
+        else {
+            return false;
+        };
+        let Some(app) = self.app() else { return false };
+        let session = app.global::<Session>();
+        if !session.get_confirm_export() {
+            return false;
+        }
+        let error = match result {
+            Ok(()) => {
+                session.set_confirm_export(false);
+                return true;
+            }
+            Err(RekeyError::WrongPassword) => text::WRONG_PASSWORD,
+            Err(RekeyError::Vault(VaultError::Random)) => text::RANDOM,
+            Err(RekeyError::Vault(_)) => text::CHECK_FAILED,
+            // The vault locked and opened again during the check. The lock closed the question.
+            Err(RekeyError::Expired) => return false,
+        };
+        session.set_export_error(error.into());
+        false
+    }
+
+    fn choose_export_file(&self) {
         let Some(app) = self.app() else { return };
         let owner = owner(&app);
         let initial = PathBuf::from(text::EXPORT_FILE);
@@ -2165,10 +2312,12 @@ impl Controller {
                 .iter()
                 .filter(|item| item.kind == ItemKind::SshKey)
                 .count();
+            // A disk without access lists, for example a USB drive with FAT, still gets the file.
             transfer::export(vault.items())
                 .map_err(|error| error.to_string())
                 .and_then(|data| {
-                    std::fs::write(path, data.as_slice()).map_err(|error| error.to_string())
+                    crate::os::file::write_private(path, &data, false)
+                        .map_err(|error| error.to_string())
                 })
                 .map(|()| (vault.items().len() - keys, keys))
         };
@@ -2430,7 +2579,7 @@ impl Controller {
             self.persist();
         }
         let result = store::read(&backup)
-            .and_then(|bytes| store::save(&path, &bytes))
+            .and_then(|bytes| store::save(&path, &bytes, crate::os::file::replace))
             .map_err(|error| error.to_string());
         match result {
             Ok(()) => {
@@ -2678,7 +2827,7 @@ pub(crate) fn connect(app: &AppWindow, settings: Settings, capture_allowed: bool
         with(|c| c.change_password(&current, &new, &repeat));
     });
     session.on_restore_backup(|index| with(|c| c.restore_backup(index)));
-    session.on_export(|| with(Controller::export));
+    session.on_export(|password| with(|c| c.export(&password)));
 
     connect_window(app);
 
@@ -2705,6 +2854,15 @@ fn resize_direction(direction: &str) -> Option<slint::winit_030::winit::window::
     })
 }
 
+/// Turns off the input method of the window, as Windows does in a password field. The input method
+/// then gets no characters of the password.
+fn turn_off_input_method(app: &slint::Weak<AppWindow>) {
+    if let Some(app) = app.upgrade() {
+        app.window()
+            .with_winit_window(|window| window.set_ime_allowed(false));
+    }
+}
+
 fn connect_window(app: &AppWindow) {
     let frame = app.global::<WindowCtl>();
     let weak = app.as_weak();
@@ -2716,6 +2874,18 @@ fn connect_window(app: &AppWindow) {
             app.window()
                 // A failed resize leaves the window as it is. The user can drag again.
                 .with_winit_window(|window| drop(window.drag_resize_window(direction)));
+        }
+    });
+    // Slint turns on the input method for each text field that takes the focus. It does the same
+    // at a click in a field and when the window becomes active. While a password field has the
+    // focus, the window turns the input method off after each of these events.
+    let password_focus = Rc::new(std::cell::Cell::new(false));
+    let focus = password_focus.clone();
+    let weak = app.as_weak();
+    app.global::<InputMethod>().on_focused(move |password| {
+        focus.set(password);
+        if password {
+            turn_off_input_method(&weak);
         }
     });
     // After each resize, the handler reads the maximized state. Windows also maximizes and restores
@@ -2731,6 +2901,15 @@ fn connect_window(app: &AppWindow) {
                     let maximized = app.window().is_maximized();
                     app.global::<WindowCtl>().set_maximized(maximized);
                 }
+            }
+            WinitEvent::Focused(true)
+            | WinitEvent::MouseInput {
+                state: ElementState::Pressed,
+                ..
+            } if password_focus.get() => {
+                // Slint handles the event after this handler, and the timer runs after Slint.
+                let weak = weak.clone();
+                Timer::single_shot(Duration::ZERO, move || turn_off_input_method(&weak));
             }
             WinitEvent::ModifiersChanged(changed) => modifiers.set(changed.state()),
             WinitEvent::KeyboardInput {
@@ -2797,7 +2976,7 @@ fn connect_window(app: &AppWindow) {
 }
 
 /// Imports a file as the import action does, without the file dialog. For a KeePass file, the
-/// password comes from `SEPAL_DEMO_KEEPASS` if it is set.
+/// variable `SEPAL_DEMO_KEEPASS` gives the password. Without it, the password dialog stays open.
 #[cfg(feature = "demo")]
 pub(crate) fn demo_import(path: &Path) {
     let data = match std::fs::read(path) {
@@ -2990,6 +3169,23 @@ j2k3l-4m5n6",
     });
 }
 
+/// Locks the vault before Windows suspends or hibernates the computer. Windows calls this function
+/// on a thread of its own and waits for it. The lock runs on the thread of the window. Thus the
+/// vault key does not go to the hibernation file.
+pub(crate) fn lock_before_suspend() {
+    let (done, finished) = std::sync::mpsc::channel();
+    let posted = slint::invoke_from_event_loop(move || {
+        with(Controller::suspend);
+        // After its time limit, the waiting thread does not receive. The message then has no use.
+        let _ = done.send(());
+    });
+    // An error tells that the event loop ended. Then no vault is open.
+    if posted.is_ok() {
+        // After the time limit, the suspend goes on. Windows does not wait longer.
+        let _ = finished.recv_timeout(SUSPEND_LOCK_TIME);
+    }
+}
+
 /// Clears the secrets and saves the settings. `main` calls it after the event loop ends.
 pub(crate) fn shutdown() {
     with(Controller::shutdown);
@@ -3149,7 +3345,7 @@ mod tests {
         session.on_browse_create(|| {});
         session.on_restore_from_backup(|| {});
         session.on_import(|| {});
-        session.on_export(|| {});
+        session.on_export(|_| {});
         session.on_import_keys(|| {});
         session.on_export_key(|| {});
         app.show().unwrap();
@@ -3838,5 +4034,228 @@ mod tests {
             }
             None => assert_eq!(session.get_layout(), ""),
         }
+    }
+
+    /// A new empty folder for the files of a test.
+    fn test_folder(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("sepal-{name}-{}", std::process::id()));
+        // A failed run can leave the folder. A missing folder is the normal case.
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    #[test]
+    fn a_change_does_not_save_over_a_new_master_password() {
+        let (app, _window) = start();
+        let folder = test_folder("other-keys");
+        let path = folder.join("Vault.sepal");
+        let mut vault = Vault::create("Test", MASTER.as_bytes(), TEST_KDF).unwrap();
+        let id = vault.add(titled("Mail")).unwrap();
+        store::create(&path, &vault.to_file_bytes().unwrap()).unwrap();
+        let controller = controller();
+        controller.state.borrow_mut().path = Some(path.clone());
+        let (bytes, stamp) = store::read_with_stamp(&path).unwrap();
+        let opened = Vault::open(&bytes, MASTER.as_bytes()).unwrap();
+        controller.finish_unlock(Ok((opened, stamp)));
+        // Another window changes the master password and saves the file. Two writes in one tick
+        // of the clock get the same time. Thus the test gives the file a different time.
+        let keys = vault
+            .rekey(TEST_KDF)
+            .run(MASTER.as_bytes(), b"new master password");
+        vault.finish_rekey(keys).unwrap();
+        store::save(
+            &path,
+            &vault.to_file_bytes().unwrap(),
+            crate::os::file::replace,
+        )
+        .unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(1_000_000_000))
+            .unwrap();
+        controller.select(Some(id));
+        controller.toggle_favorite();
+        let file = store::read(&path).unwrap();
+        assert!(Vault::open(&file, b"new master password").is_ok());
+        assert!(controller.state.borrow().vault.is_none());
+        assert_eq!(app.global::<Session>().get_unlock_note(), text::OTHER_KEYS);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn an_unlock_saves_a_version_1_file_with_a_key_commitment() {
+        let (_app, _window) = start();
+        let folder = test_folder("version-1");
+        let path = folder.join("Vault.sepal");
+        std::fs::write(
+            &path,
+            include_bytes!("../../core/testdata/vault-version-1.bin"),
+        )
+        .unwrap();
+        let controller = controller();
+        controller.state.borrow_mut().path = Some(path.clone());
+        let (bytes, stamp) = store::read_with_stamp(&path).unwrap();
+        let opened = Vault::open(&bytes, "fixture e\u{301}".as_bytes()).unwrap();
+        controller.finish_unlock(Ok((opened, stamp)));
+        let file = store::read(&path).unwrap();
+        assert_eq!(file.get(8..10), Some(&[2, 0][..]));
+        assert!(Vault::open(&file, "fixture \u{e9}".as_bytes()).is_ok());
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_suspend_locks_an_open_vault_only() {
+        let (app, _window) = start();
+        let session = app.global::<Session>();
+        session.invoke_show_create();
+        let controller = controller();
+        controller.suspend();
+        assert_eq!(session.get_screen(), Screen::Create);
+        open(vec![titled("Mail")], None);
+        controller.suspend();
+        assert!(controller.state.borrow().vault.is_none());
+    }
+
+    #[test]
+    fn a_password_field_asks_to_turn_off_the_input_method() {
+        let (app, window) = start();
+        let focused = Rc::new(RefCell::new(Vec::new()));
+        let record = focused.clone();
+        app.global::<InputMethod>()
+            .on_focused(move |password| record.borrow_mut().push(password));
+        let ids = open(vec![titled("Mail")], None);
+        let controller = controller();
+        controller.select(ids.first().copied());
+        controller.edit_item();
+        frame(&window);
+        // The form focuses the title. Two tabs move the focus to the password field.
+        assert_eq!(focused.borrow().last(), Some(&false));
+        press(&app, Key::Tab);
+        press(&app, Key::Tab);
+        frame(&window);
+        assert_eq!(focused.borrow().last(), Some(&true));
+    }
+
+    #[test]
+    fn a_csv_export_gives_the_file_to_the_user_only() {
+        let (_app, _window) = start();
+        open(vec![titled("Mail")], None);
+        let folder = test_folder("export");
+        let path = folder.join("Sepal export.csv");
+        controller().write_export(&path);
+        let list = crate::os::file::access_list_of(&path);
+        assert!(list.starts_with("D:P"), "{list}");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn an_export_needs_the_master_password() {
+        let (app, _window) = start();
+        open(vec![titled("Mail")], None);
+        let controller = controller();
+        let session = app.global::<Session>();
+        let check = || {
+            controller
+                .state
+                .borrow()
+                .vault
+                .as_ref()
+                .unwrap()
+                .password_check()
+        };
+        session.set_confirm_export(true);
+        assert!(!controller.finish_export_check(&check().run(b"wrong password")));
+        assert!(session.get_confirm_export());
+        assert_eq!(session.get_export_error(), text::WRONG_PASSWORD);
+        assert!(controller.finish_export_check(&check().run(MASTER.as_bytes())));
+        assert!(!session.get_confirm_export());
+        // A question that the user closed during the check gets no file dialog.
+        assert!(!controller.finish_export_check(&check().run(MASTER.as_bytes())));
+    }
+
+    #[test]
+    fn the_question_about_the_export_gives_the_typed_password() {
+        let (app, window) = start();
+        let typed = Rc::new(RefCell::new(String::new()));
+        let record = typed.clone();
+        let session = app.global::<Session>();
+        session.on_export(move |password| password.as_str().clone_into(&mut record.borrow_mut()));
+        open(vec![titled("Mail")], None);
+        session.set_confirm_export(true);
+        frame(&window);
+        type_text(&app, "typed password");
+        press(&app, Key::Return);
+        frame(&window);
+        assert_eq!(*typed.borrow(), "typed password");
+    }
+
+    #[test]
+    fn the_import_refuses_a_file_above_its_limit() {
+        let folder = test_folder("import");
+        let path = folder.join("items.csv");
+        std::fs::write(&path, b"12345").unwrap();
+        assert_eq!(read_import(&path, 5).map(|data| data.len()), Ok(5));
+        assert_eq!(read_import(&path, 4).err(), Some(text::IMPORT_TOO_LARGE));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_lock_leaves_no_copy_of_the_vault_key() {
+        let (_app, _window) = start();
+        let folder = test_folder("key");
+        let path = folder.join("Vault.sepal");
+        // The vault and its key come from other threads, as in the application. The stack of this
+        // thread thus gets a copy of the key only from the code under test.
+        let file = std::thread::spawn(|| {
+            let mut vault = Vault::create("Test", MASTER.as_bytes(), TEST_KDF).unwrap();
+            vault.add(titled("Mail")).unwrap();
+            vault.to_file_bytes().unwrap()
+        })
+        .join()
+        .unwrap();
+        store::create(&path, &file).unwrap();
+        let controller = controller();
+        controller.state.borrow_mut().path = Some(path.clone());
+        let (bytes, stamp) = store::read_with_stamp(&path).unwrap();
+        let opened = std::thread::spawn(move || Vault::open(&bytes, MASTER.as_bytes()).unwrap())
+            .join()
+            .unwrap();
+        let first_key = Needle::from_masked(opened.vault.masked_key(Needle::MASK));
+        let id = opened.vault.items().first().map(|item| item.id);
+        controller.finish_unlock(Ok((opened, stamp)));
+        // A change saves the vault, so the encryption uses the key on this thread.
+        controller.select(id);
+        controller.toggle_favorite();
+        assert_held(std::slice::from_ref(&first_key));
+        // A change of the master password makes a new key on this thread. Argon2 runs on another
+        // thread, as in the application.
+        let job = controller
+            .state
+            .borrow()
+            .vault
+            .as_ref()
+            .unwrap()
+            .rekey(TEST_KDF);
+        let keys = std::thread::spawn(move || job.run(MASTER.as_bytes(), b"new master password"))
+            .join()
+            .unwrap();
+        controller.finish_change(keys, false);
+        let new_key = Needle::from_masked(
+            controller
+                .state
+                .borrow()
+                .vault
+                .as_ref()
+                .unwrap()
+                .masked_key(Needle::MASK),
+        );
+        assert_held(std::slice::from_ref(&new_key));
+        controller.lock();
+        turn();
+        assert_eq!(find_in_memory(&[first_key, new_key]), Vec::<usize>::new());
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }

@@ -165,6 +165,13 @@ export global TextClip {
     callback cut(string, int, int) -> string;
 }
 
+// Windows turns off the input method in a password field. Slint keeps it on in each text field.
+// The window turns it off while a password field has the focus.
+export global InputMethod {
+    // A text field takes the focus. The value is true for a password field.
+    callback focused(bool);
+}
+
 export global WidgetText {
     out property <string> clear: "Clear";
 }
@@ -368,6 +375,11 @@ export component Field inherits Rectangle {
         accessible-label: root.label;
         input-type: root.password && !root.revealed ? InputType.password : InputType.text;
         single-line: true;
+        changed has-focus => {
+            if self.has-focus {
+                InputMethod.focused(root.password);
+            }
+        }
         key-pressed(event) => {
             root.typed();
             if event.modifiers.control && !event.modifiers.shift && self.input-type != InputType.password && self.anchor-position-byte-offset != self.cursor-position-byte-offset {
@@ -432,6 +444,11 @@ export component TextArea inherits Rectangle {
         accessible-label: root.label;
         single-line: false;
         wrap: word-wrap;
+        changed has-focus => {
+            if self.has-focus {
+                InputMethod.focused(false);
+            }
+        }
         font-family: Theme.ui-font;
         font-size: Theme.text-sm;
         color: Theme.p.text-primary;
@@ -524,6 +541,11 @@ export component SearchField inherits Rectangle {
                 text <=> root.text;
                 accessible-label: root.placeholder;
                 single-line: true;
+                changed has-focus => {
+                    if self.has-focus {
+                        InputMethod.focused(false);
+                    }
+                }
                 font-family: Theme.ui-font;
                 font-size: Theme.text-sm;
                 color: Theme.p.text-primary;

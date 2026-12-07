@@ -40,11 +40,17 @@ pub(crate) struct Needle(Vec<u8>);
 
 #[cfg(test)]
 impl Needle {
-    const MASK: u8 = 0x5a;
+    pub(crate) const MASK: u8 = 0x5a;
 
     pub(crate) fn new(text: &str) -> Self {
         assert!(!text.is_empty(), "a needle needs a text");
         Self(text.bytes().map(|byte| byte ^ Self::MASK).collect())
+    }
+
+    /// A needle for bytes that the caller masked with `MASK`, for example a key.
+    pub(crate) fn from_masked(masked: Vec<u8>) -> Self {
+        assert!(!masked.is_empty(), "a needle needs bytes");
+        Self(masked)
     }
 
     fn is_in(&self, haystack: &[u8]) -> bool {
@@ -68,8 +74,8 @@ impl Needle {
     }
 }
 
-/// Returns the index of each needle that the private memory of the process holds in UTF-8. The
-/// search reads the heap, the stacks and the other private memory of all threads.
+/// Returns the index of each needle that the private memory of the process holds. The search reads
+/// the heap, the stacks and the other private memory of all threads.
 #[cfg(test)]
 pub(crate) fn find_in_memory(needles: &[Needle]) -> Vec<usize> {
     use windows_sys::Win32::System::Memory::{

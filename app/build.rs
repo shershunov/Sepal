@@ -19,6 +19,10 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
         return;
     }
+    // Windows looks for the DLLs of the imports in the folder of the program first. Another file
+    // in the download folder can have the name of such a DLL. The flag LOAD_LIBRARY_SEARCH_SYSTEM32
+    // limits the search to the system folder.
+    println!("cargo:rustc-link-arg=/DEPENDENTLOADFLAG:0x800");
     let out = std::env::var_os("OUT_DIR").expect("cargo gives the output folder");
     let path = Path::new(&out).join("sepal.res");
     let icon = std::fs::read("icon/sepal.ico").expect("the icon file exists");

@@ -72,17 +72,21 @@ pub fn backup_folder(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
+/// Moves the file `from` to the place of the file `to`. The application gives a function that
+/// writes the move to the disk at once.
+pub type Replace = fn(&Path, &Path) -> io::Result<()>;
+
 /// Writes `bytes` to `path`. After a crash, `path` holds the old file or the new file. Before
 /// the new file replaces the old file, a copy of the old file goes to the backup folder. If the
 /// save fails, the function removes that copy and keeps the other backups.
-pub fn save(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub fn save(path: &Path, bytes: &[u8], replace: Replace) -> io::Result<()> {
     let temporary = temporary_path(path)?;
     let mut backup = None;
     let result = write_new(&temporary, bytes).and_then(|()| {
         if path.exists() {
             backup = Some(back_up(path)?);
         }
-        fs::rename(&temporary, path)
+        replace(&temporary, path)
     });
     if result.is_ok() {
         prune(path);
@@ -269,6 +273,10 @@ mod tests {
         }
     }
 
+    fn rename(from: &Path, to: &Path) -> io::Result<()> {
+        fs::rename(from, to)
+    }
+
     #[test]
     fn utc_stamp_gives_the_calendar_date() {
         let time = UNIX_EPOCH + Duration::from_secs(1_764_511_502);
@@ -282,9 +290,9 @@ mod tests {
     fn save_replaces_the_file_and_keeps_a_backup() {
         let folder = Folder::new("save");
         let path = folder.0.join("vault.sepal");
-        save(&path, b"first").unwrap();
+        save(&path, b"first", rename).unwrap();
         assert!(backups(&path).unwrap().is_empty());
-        save(&path, b"second").unwrap();
+        save(&path, b"second", rename).unwrap();
         assert_eq!(read(&path).unwrap(), b"second");
         let backups = backups(&path).unwrap();
         assert_eq!(backups.len(), 1);
@@ -340,7 +348,7 @@ mod tests {
         use std::os::windows::fs::OpenOptionsExt;
         let folder = Folder::new("locked");
         let path = folder.0.join("vault.sepal");
-        save(&path, b"first").unwrap();
+        save(&path, b"first", rename).unwrap();
         let backup_folder = backup_folder(&path);
         fs::create_dir_all(&backup_folder).unwrap();
         for second in 1..=6 {
@@ -353,7 +361,7 @@ mod tests {
             .share_mode(0)
             .open(&oldest)
             .unwrap();
-        save(&path, b"second").unwrap();
+        save(&path, b"second", rename).unwrap();
         assert_eq!(read(&path).unwrap(), b"second");
         assert!(oldest.exists());
         assert!(!backup_folder.join("2020-01-01 00-00-02.sepal").exists());
@@ -366,8 +374,8 @@ mod tests {
         use std::os::windows::fs::OpenOptionsExt;
         let folder = Folder::new("failed");
         let path = folder.0.join("vault.sepal");
-        save(&path, b"first").unwrap();
-        save(&path, b"second").unwrap();
+        save(&path, b"first", rename).unwrap();
+        save(&path, b"second", rename).unwrap();
         let before = backups(&path).unwrap();
         // With read sharing only, a copy of the file passes, but a replace of the file fails.
         let held = OpenOptions::new()
@@ -375,8 +383,8 @@ mod tests {
             .share_mode(1)
             .open(&path)
             .unwrap();
-        assert!(save(&path, b"third").is_err());
-        assert!(save(&path, b"third").is_err());
+        assert!(save(&path, b"third", rename).is_err());
+        assert!(save(&path, b"third", rename).is_err());
         drop(held);
         assert_eq!(backups(&path).unwrap(), before);
         assert_eq!(read(&path).unwrap(), b"second");
@@ -386,7 +394,7 @@ mod tests {
     fn stamp_changes_when_another_program_writes_the_file() {
         let folder = Folder::new("stamp");
         let path = folder.0.join("vault.sepal");
-        save(&path, b"first").unwrap();
+        save(&path, b"first", rename).unwrap();
         let (_, known) = read_with_stamp(&path).unwrap();
         assert_eq!(stamp(&path).unwrap(), known);
         fs::write(&path, b"changed by sync").unwrap();

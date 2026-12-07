@@ -20,6 +20,160 @@ pub(crate) enum ImportError {
     KeePassPassword,
     #[error("Can't read the KeePass file. Save it again in KeePass and try again.")]
     KeePassDamaged,
+    #[error(
+        "The KeePass file needs too much time or memory to open. Lower its key derivation settings in KeePass, or export CSV from KeePass."
+    )]
+    KeePassCost,
+}
+
+/// The largest file that the import reads, in bytes.
+pub(crate) const MAX_IMPORT_LEN: usize = 256 * 1024 * 1024;
+
+/// The limits of the key derivation of a KeePass file. Above them, the import takes minutes or
+/// more memory than a computer has. KeePass and KeePassXC use far lower values.
+mod kdf_limit {
+    pub(super) const AES_ROUNDS: u64 = 1 << 30;
+    /// Argon2 memory in bytes.
+    pub(super) const ARGON2_MEMORY: u64 = 1 << 30;
+    /// Argon2 memory in bytes multiplied by the passes. The time of Argon2 follows this product.
+    pub(super) const ARGON2_WORK: u64 = 1 << 36;
+    pub(super) const ARGON2_LANES: u64 = 64;
+}
+
+/// The cost of the key derivation that a KeePass header gives. A missing value is 0.
+#[derive(Default)]
+struct KdfCost {
+    rounds: u64,
+    passes: u64,
+    memory: u64,
+    lanes: u64,
+}
+
+impl KdfCost {
+    fn check(&self) -> Result<(), ImportError> {
+        let within = self.rounds <= kdf_limit::AES_ROUNDS
+            && self.memory <= kdf_limit::ARGON2_MEMORY
+            && self.memory.saturating_mul(self.passes) <= kdf_limit::ARGON2_WORK
+            && self.lanes <= kdf_limit::ARGON2_LANES;
+        if within {
+            Ok(())
+        } else {
+            Err(ImportError::KeePassCost)
+        }
+    }
+}
+
+fn bytes_at<const N: usize>(data: &[u8], at: usize) -> Option<[u8; N]> {
+    data.get(at..at.checked_add(N)?)?.try_into().ok()
+}
+
+/// Returns an error for a number field with fewer than `len` bytes. The keepass crate stops the
+/// program at such a field.
+fn need_len(value: &[u8], len: usize) -> Result<(), ImportError> {
+    if value.len() < len {
+        Err(ImportError::KeePassDamaged)
+    } else {
+        Ok(())
+    }
+}
+
+/// Reads a text or a value of a KDBX header: a length of 4 bytes and the bytes. Returns the bytes
+/// and the position after them.
+fn sized(data: &[u8], at: usize) -> Option<(&[u8], usize)> {
+    let len = usize::try_from(u32::from_le_bytes(bytes_at::<4>(data, at)?)).ok()?;
+    let start = at.checked_add(4)?;
+    let end = start.checked_add(len)?;
+    Some((data.get(start..end)?, end))
+}
+
+/// Checks a variant dictionary of a KDBX 4 header. With `kdf`, the dictionary has the parameters
+/// of the key derivation. An entry that the keepass crate cannot read stays unchecked: the crate
+/// reports that fault and does not stop.
+fn check_dictionary(data: &[u8], kdf: bool) -> Result<(), ImportError> {
+    const U32: u8 = 0x04;
+    const U64: u8 = 0x05;
+    const I32: u8 = 0x0c;
+    const I64: u8 = 0x0d;
+    let mut cost = KdfCost::default();
+    // After the version of 2 bytes, the keepass crate reads an entry while 10 or more bytes follow.
+    let mut at = 2;
+    while at + 9 < data.len() {
+        let Some(kind) = data.get(at).copied() else {
+            break;
+        };
+        let Some((key, value_at)) = sized(data, at + 1) else {
+            break;
+        };
+        let Some((value, next)) = sized(data, value_at) else {
+            break;
+        };
+        at = next;
+        match kind {
+            U32 | I32 => need_len(value, 4)?,
+            U64 | I64 => need_len(value, 8)?,
+            _ => {}
+        }
+        if !kdf {
+            continue;
+        }
+        let long = bytes_at::<8>(value, 0).map_or(0, u64::from_le_bytes);
+        let short = bytes_at::<4>(value, 0).map_or(0, u32::from_le_bytes);
+        match (key, kind) {
+            (b"R", U64) => cost.rounds = long,
+            (b"I", U64) => cost.passes = long,
+            (b"M", U64) => cost.memory = long,
+            (b"P", U32) => cost.lanes = u64::from(short),
+            _ => {}
+        }
+    }
+    cost.check()
+}
+
+/// Checks the outer header of a KeePass file before the key derivation. The check refuses a key
+/// derivation above the limits and a number field that is too short. A header fault that the
+/// keepass crate reports by itself passes the check.
+pub(crate) fn check_keepass(data: &[u8]) -> Result<(), ImportError> {
+    let Some(major) = bytes_at::<2>(data, 10).map(u16::from_le_bytes) else {
+        return Ok(());
+    };
+    if major != 3 && major != 4 {
+        return Ok(());
+    }
+    let mut at = 12;
+    loop {
+        let Some(kind) = data.get(at).copied() else {
+            return Ok(());
+        };
+        // KDBX 3 gives the length of a field in 2 bytes, KDBX 4 in 4 bytes.
+        let field = if major == 3 {
+            bytes_at::<2>(data, at + 1).and_then(|len| {
+                let start = at + 3;
+                let end = start + usize::from(u16::from_le_bytes(len));
+                Some((data.get(start..end)?, end))
+            })
+        } else {
+            sized(data, at + 1)
+        };
+        let Some((value, next)) = field else {
+            return Ok(());
+        };
+        at = next;
+        match (major, kind) {
+            (_, 0) => return Ok(()),
+            (3, 3 | 10) | (4, 3) => need_len(value, 4)?,
+            (3, 6) => {
+                need_len(value, 8)?;
+                KdfCost {
+                    rounds: bytes_at::<8>(value, 0).map_or(0, u64::from_le_bytes),
+                    ..KdfCost::default()
+                }
+                .check()?;
+            }
+            (4, 11) => check_dictionary(value, true)?,
+            (4, 12) => check_dictionary(value, false)?,
+            _ => {}
+        }
+    }
 }
 
 /// The column names of each field, in lowercase.
@@ -224,6 +378,7 @@ pub(crate) fn parse_keepass(data: &[u8], password: &str) -> Result<Vec<Item>, Im
     use keepass::error::DatabaseOpenError;
     use keepass::{Database, DatabaseKey};
 
+    check_keepass(data)?;
     let key = DatabaseKey::new().with_password(password);
     let database =
         Database::open(&mut std::io::Cursor::new(data), key).map_err(|error| match error {
@@ -472,6 +627,81 @@ mod tests {
         assert_eq!(chat.tags, ["Social", "fun"]);
         assert_eq!(chat.otp, "otpauth://totp/Chat?secret=JBSWY3DPEHPK3PXP");
         assert_eq!(chat.url, "https://chat.example.com");
+    }
+
+    /// A KDBX file of version `major` with these header fields and without a body.
+    fn kdbx_header(major: u16, fields: &[(u8, Vec<u8>)]) -> Vec<u8> {
+        let mut out = vec![0x03, 0xd9, 0xa2, 0x9a, 0x67, 0xfb, 0x4b, 0xb5, 0, 0];
+        out.extend_from_slice(&major.to_le_bytes());
+        for (kind, value) in fields.iter().chain([&(0, Vec::new())]) {
+            out.push(*kind);
+            if major == 3 {
+                out.extend_from_slice(&u16::try_from(value.len()).unwrap().to_le_bytes());
+            } else {
+                out.extend_from_slice(&u32::try_from(value.len()).unwrap().to_le_bytes());
+            }
+            out.extend_from_slice(value);
+        }
+        out
+    }
+
+    /// A variant dictionary of KDBX 4 with entries of a type, a key and a value.
+    fn dictionary(entries: &[(u8, &str, Vec<u8>)]) -> Vec<u8> {
+        let mut out = 0x0100_u16.to_le_bytes().to_vec();
+        for (kind, key, value) in entries {
+            out.push(*kind);
+            out.extend_from_slice(&u32::try_from(key.len()).unwrap().to_le_bytes());
+            out.extend_from_slice(key.as_bytes());
+            out.extend_from_slice(&u32::try_from(value.len()).unwrap().to_le_bytes());
+            out.extend_from_slice(value);
+        }
+        out.push(0);
+        out
+    }
+
+    #[test]
+    fn parse_keepass_refuses_a_key_derivation_above_the_limits() {
+        let aes = kdbx_header(3, &[(6, (1_u64 << 40).to_le_bytes().to_vec())]);
+        let argon2 = kdbx_header(
+            4,
+            &[(
+                11,
+                dictionary(&[
+                    (0x05, "M", (1_u64 << 40).to_le_bytes().to_vec()),
+                    (0x05, "I", 2_u64.to_le_bytes().to_vec()),
+                    (0x04, "P", 2_u32.to_le_bytes().to_vec()),
+                ]),
+            )],
+        );
+        let passes = kdbx_header(
+            4,
+            &[(
+                11,
+                dictionary(&[
+                    (0x05, "M", (64_u64 << 20).to_le_bytes().to_vec()),
+                    (0x05, "I", 100_000_u64.to_le_bytes().to_vec()),
+                ]),
+            )],
+        );
+        for data in [aes, argon2, passes] {
+            assert_eq!(
+                parse_keepass(&data, "x").err(),
+                Some(ImportError::KeePassCost)
+            );
+        }
+    }
+
+    #[test]
+    fn parse_keepass_refuses_a_number_field_that_is_too_short() {
+        let kdbx3 = kdbx_header(3, &[(6, vec![1, 2])]);
+        let kdbx4 = kdbx_header(4, &[(11, dictionary(&[(0x05, "R", vec![1, 2])]))]);
+        let custom = kdbx_header(4, &[(12, dictionary(&[(0x04, "x", vec![1])]))]);
+        for data in [kdbx3, kdbx4, custom] {
+            assert_eq!(
+                parse_keepass(&data, "x").err(),
+                Some(ImportError::KeePassDamaged)
+            );
+        }
     }
 
     #[test]

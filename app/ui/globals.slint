@@ -219,8 +219,11 @@ export global Session {
     callback edit-field(int, FieldRow);
 
     in-out property <bool> confirm-export;
+    // The error of the master password check in the question about the export.
+    in-out property <string> export-error;
     callback import();
-    callback export();
+    // Checks the master password. After a correct password, shows the file dialog of the export.
+    callback export(string);
     in property <bool> keepass-open;
     in property <string> keepass-file;
     in property <string> keepass-error;

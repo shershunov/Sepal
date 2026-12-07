@@ -32,8 +32,18 @@ pub(crate) use ui::*;
 const ALLOW_CAPTURE: &str = "--allow-screencapture";
 
 fn main() -> Result<(), slint::PlatformError> {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    // A copy of Sepal shows one file dialog for the main process and ends. The shell extensions of
+    // the dialog load into that copy, which has no vault.
+    if os::dialog::serve(&args) {
+        return Ok(());
+    }
+    // A debug build stays open to a debugger. If the call fails, Sepal works without the list.
+    if !cfg!(debug_assertions) {
+        let _ = os::process::protect();
+    }
     let settings = settings::load();
-    let capture_allowed = std::env::args_os().skip(1).any(|arg| arg == ALLOW_CAPTURE);
+    let capture_allowed = args.iter().skip(1).any(|arg| arg == ALLOW_CAPTURE);
     let hide = controller::hides_from_capture(settings.hide_from_capture, capture_allowed);
     slint::BackendSelector::new()
         .backend_name("winit".into())
@@ -62,6 +72,8 @@ fn main() -> Result<(), slint::PlatformError> {
     let app = AppWindow::new()?;
     theme::apply(&app, &settings.scheme);
     controller::connect(&app, settings, capture_allowed);
+    // Without the registration, the idle time and the lock of the session still lock the vault.
+    let _suspend = os::power::watch_suspend(controller::lock_before_suspend);
     #[cfg(feature = "demo")]
     demo_window(&app);
     app.show()?;
@@ -352,5 +364,52 @@ fn demo_window(app: &AppWindow) {
             });
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Reads a little-endian number of `N` bytes at `offset`.
+    fn number<const N: usize>(image: &[u8], offset: usize) -> Option<u64> {
+        let bytes: [u8; N] = image.get(offset..offset + N)?.try_into().ok()?;
+        Some(
+            bytes
+                .iter()
+                .rev()
+                .fold(0, |value, byte| value << 8 | u64::from(*byte)),
+        )
+    }
+
+    /// Returns the field DependentLoadFlags of the load configuration in a 64-bit executable.
+    fn dependent_load_flags(image: &[u8]) -> Option<u64> {
+        let header = usize::try_from(number::<4>(image, 0x3c)?).ok()?;
+        let sections = usize::try_from(number::<2>(image, header + 6)?).ok()?;
+        let optional_len = usize::try_from(number::<2>(image, header + 20)?).ok()?;
+        let optional = header + 24;
+        // 0x20b marks the optional header of a 64-bit image. Its data directories start at byte
+        // 112, and the load configuration is directory 10.
+        if number::<2>(image, optional)? != 0x20b {
+            return None;
+        }
+        let config = number::<4>(image, optional + 112 + 10 * 8)?;
+        let table = optional + optional_len;
+        let offset = (0..sections).find_map(|index| {
+            let section = table + index * 40;
+            let size = number::<4>(image, section + 8)?;
+            let start = number::<4>(image, section + 12)?;
+            let raw = number::<4>(image, section + 20)?;
+            (start..start + size)
+                .contains(&config)
+                .then(|| config - start + raw)
+        })?;
+        // DependentLoadFlags is at byte 78 of the 64-bit load configuration.
+        number::<2>(image, usize::try_from(offset).ok()? + 78)
+    }
+
+    #[test]
+    fn the_loader_takes_the_imported_dlls_from_the_system_folder() {
+        let image = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+        // 0x800 is LOAD_LIBRARY_SEARCH_SYSTEM32.
+        assert_eq!(dependent_load_flags(&image), Some(0x800));
     }
 }

@@ -72,6 +72,7 @@ export global VaultText {
     out property <string> export-title: "Export unencrypted items?";
     out property <string> export-body: "Anyone who opens the CSV file can read all passwords, setup keys, and hidden values. Delete the file after use.";
     out property <string> export: "Export";
+    out property <string> master-password: "Master password";
     out property <string> fields: "Extra fields";
     out property <string> add-field: "Add field";
     out property <string> remove-field: "Delete field";
@@ -1184,13 +1185,24 @@ export component DeleteDialog inherits Rectangle {
     }
 }
 
+// The export asks for the master password. Thus another person at an open vault cannot export
+// the items.
 export component ExportDialog inherits Rectangle {
+    function submit() {
+        if !Session.busy && password.text != "" {
+            Session.export(password.text);
+            password.text = "";
+        }
+    }
     init => {
-        cancel.quiet-focus();
+        Session.export-error = "";
+        password.focus-input();
     }
     Scrim {
         dismissed => {
-            Session.confirm-export = false;
+            if !Session.busy {
+                Session.confirm-export = false;
+            }
         }
     }
     DialogCard {
@@ -1208,23 +1220,42 @@ export component ExportDialog inherits Rectangle {
             color: Theme.p.text-secondary;
             wrap: word-wrap;
         }
+        password := PasswordField {
+            label: VaultText.master-password;
+            placeholder: VaultText.master-password;
+            invalid: Session.export-error != "";
+            edited => {
+                Session.export-error = "";
+            }
+            accepted => {
+                root.submit();
+            }
+        }
+        if Session.export-error != "": Text {
+            text: Session.export-error;
+            font-family: Theme.ui-font;
+            font-size: Theme.text-xs;
+            color: Theme.p.danger-ink;
+            wrap: word-wrap;
+        }
         HorizontalLayout {
             spacing: 8px;
             alignment: end;
-            cancel := Button {
+            Button {
                 kind: "ghost";
                 text: VaultText.cancel;
+                enabled: !Session.busy;
                 clicked => {
                     Session.confirm-export = false;
                 }
             }
             Button {
                 kind: "danger";
-                text: VaultText.export;
+                text: Session.busy ? VaultText.checking : VaultText.export;
                 icon: Icons.archive;
+                enabled: !Session.busy && password.text != "";
                 clicked => {
-                    Session.confirm-export = false;
-                    Session.export();
+                    root.submit();
                 }
             }
         }
