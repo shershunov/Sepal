@@ -82,11 +82,13 @@ Sepal imports data from these sources:
 - KeePass files (KDBX 3 and KDBX 4)
 - SSH key files in the OpenSSH, PuTTY, and PEM formats
 
-Sepal exports the items to a CSV file, without the SSH key items. That file is plain text, so delete it after use. The private key of an SSH key item has its own export.
+An import file can have 256 MiB or less.
+
+Sepal exports the items to a CSV file, without the SSH key items. The export asks for the master password. That file is plain text, so delete it after use. On a disk with access lists, only your account, the system account, and the administrators can open the file. The private key of an SSH key item has its own export.
 
 ### Protection during use
 
-Sepal locks the vault after 5 minutes of idle time and when the Windows session locks. You can change the idle time in the settings.
+Sepal locks the vault after 5 minutes of idle time and when the Windows session locks. It also locks the vault when Windows reports a sleep or a hibernation. You can change the idle time in the settings.
 
 A copied secret stays out of the Windows clipboard history. Sepal clears the clipboard after 20 seconds, and you can change this time in the settings.
 
@@ -142,7 +144,7 @@ A storage device can damage a file. Sepal protects the vault file in these ways:
 
 - For every two blocks of data, the file has at least one block of Reed-Solomon parity. Sepal restores the full file after one damaged range of about a third of the file or less.
 - The file has two copies of the header, at the start and at the end.
-- An interrupted save leaves the previous vault file in place.
+- An interrupted save leaves the previous vault file in place. Sepal asks Windows to write each save to the disk at once.
 - A backup folder next to the vault keeps the last five versions before the current one. For the seven most recent days that have a backup, it also keeps the newest version of each day.
 
 A disk fault can lose bytes or add bytes. Then all the data after that point moves, and Sepal finds it at its new position.
@@ -161,11 +163,11 @@ Sepal does not have these functions:
 
 Sepal has no recovery function. If you lose the master password, you lose the items.
 
-If two Sepal windows have the same vault open, the last save wins. The backup folder keeps the other version.
+If two Sepal windows have the same vault open, the last save wins. The backup folder keeps the other version. After a change of the master password in one window, the other window does not save. It locks the vault.
 
 ## Build
 
-Sepal is written in Rust with the [Slint](https://slint.dev) user interface toolkit. The build needs the MSVC build tools, and the file `rust-toolchain.toml` selects Rust 1.100.1.
+Sepal uses Rust and the [Slint](https://slint.dev) user interface toolkit. The build needs the MSVC build tools, and the file `rust-toolchain.toml` selects Rust 1.100.1.
 
 ```sh
 cargo build -p sepal --release --locked
@@ -175,7 +177,7 @@ cargo build -p sepal --release --locked
 
 ## License
 
-The application in the folder `app` is licensed under the GNU General Public License, version 3 or any later version. The text is in [LICENSE](LICENSE). The core library `sepal-core` in the folder `core` has two licenses, the MIT License and the Apache License 2.0, and you select one of them. Their texts are in [core/LICENSE-MIT](core/LICENSE-MIT) and [core/LICENSE-APACHE](core/LICENSE-APACHE). The list of common passwords `core/data/common-passwords.txt` comes from SecLists and has the MIT License of SecLists, in [core/data/LICENSE-SecLists.txt](core/data/LICENSE-SecLists.txt). The other files of the repository have the license of the application, with two exceptions in `app`. The fonts Onest and Geist Mono have the SIL Open Font License 1.1, and the Lucide icon data has the ISC License. Their license files are in `app/ui/fonts` and `app/licenses`.
+The application in the folder `app` has the GNU General Public License, version 3 or any later version. The text is in [LICENSE](LICENSE). The core library `sepal-core` in the folder `core` has two licenses: the MIT License and the Apache License 2.0. You select one of them. Their texts are in [core/LICENSE-MIT](core/LICENSE-MIT) and [core/LICENSE-APACHE](core/LICENSE-APACHE). The list of common passwords `core/data/common-passwords.txt` comes from SecLists and has the MIT License of SecLists, in [core/data/LICENSE-SecLists.txt](core/data/LICENSE-SecLists.txt). The other files of the repository have the license of the application, with two exceptions in `app`. The fonts Onest and Geist Mono have the SIL Open Font License 1.1. The Lucide icon data has the ISC License. Their license files are in `app/ui/fonts` and `app/licenses`.
 
 Copyright 2026 The Sepal authors.
 
