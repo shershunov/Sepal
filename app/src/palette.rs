@@ -7,6 +7,7 @@ const MAX_ROWS: usize = 40;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
     NewItem,
+    NewCard,
     Copy(&'static str),
     Edit,
     ToggleFavorite,
@@ -34,6 +35,7 @@ pub(crate) struct Entry {
 
 mod text {
     pub(super) const NEW_ITEM: &str = "New item";
+    pub(super) const NEW_CARD: &str = "New bank card";
     pub(super) const COPY_PASSWORD: &str = "Copy password";
     pub(super) const COPY_USERNAME: &str = "Copy user name";
     pub(super) const COPY_CODE: &str = "Copy one-time code";
@@ -66,7 +68,10 @@ fn entry(action: Action, label: impl Into<String>, icon: &'static str, key: &'st
 }
 
 fn actions(items: &[Item], selected: Option<&Item>) -> Vec<Entry> {
-    let mut actions = vec![entry(Action::NewItem, text::NEW_ITEM, "plus", "Ctrl+N")];
+    let mut actions = vec![
+        entry(Action::NewItem, text::NEW_ITEM, "plus", "Ctrl+N"),
+        entry(Action::NewCard, text::NEW_CARD, "plus", ""),
+    ];
     if let Some(item) = selected {
         let title = item.title.as_str();
         let mut with_title = |action, label: &str, icon, key| {
@@ -75,6 +80,12 @@ fn actions(items: &[Item], selected: Option<&Item>) -> Vec<Entry> {
             actions.push(row);
         };
         let key = item.kind == ItemKind::SshKey;
+        if item.kind == ItemKind::BankCard {
+            with_title(Action::Copy("card-number"), "Copy card number", "copy", "");
+            if !item.card.cvv.is_empty() {
+                with_title(Action::Copy("card-cvv"), "Copy CVV/CVC", "copy", "");
+            }
+        }
         if key && !item.public_key.is_empty() {
             with_title(
                 Action::Copy("public-key"),
@@ -204,6 +215,7 @@ mod tests {
             labels(&rows),
             [
                 "New item",
+                "New bank card",
                 "Show all items",
                 "Show favorites",
                 "Show one-time codes",
@@ -240,6 +252,25 @@ mod tests {
             labels(&rows),
             ["Copy public key", "Export private key…", "Import SSH keys…"]
         );
+    }
+
+    #[test]
+    fn card_search_exposes_only_the_last_four_digits() {
+        let mut card = Item::default();
+        card.kind = ItemKind::BankCard;
+        card.title = "Everyday".into();
+        card.card.number = "4242424242421234".into();
+        let mut items = [card];
+        let actions = entries(&items, items.first(), "copy");
+        assert_eq!(labels(&actions), ["Copy card number"]);
+        items[0].card.cvv = "007".into();
+        let actions = entries(&items, items.first(), "copy");
+        assert_eq!(labels(&actions), ["Copy card number", "Copy CVV/CVC"]);
+        assert!(entries(&items, None, "424242").is_empty());
+        assert!(entries(&items, None, "007").is_empty());
+        let rows = entries(&items, None, "1234");
+        assert_eq!(labels(&rows), ["Everyday"]);
+        assert_eq!(rows[0].detail, "•••• 1234");
     }
 
     #[test]

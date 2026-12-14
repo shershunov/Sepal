@@ -44,13 +44,19 @@ Sepal runs on the 64-bit versions of Windows 10 and Windows 11.
 
 ### Items
 
-An item has a user name, a password, a website, tags, notes, and extra fields. An extra field can be hidden. Use a hidden field for recovery codes.
+A login has a user name, a password, a website, tags, notes, and extra fields. An extra field can be hidden. Use a hidden field for recovery codes.
 
 An item can have a one-time code (TOTP). Sepal makes the code from an `otpauth://` URI or from a Base32 secret.
 
 The password generator makes random passwords of 8 to 64 characters. You select the character sets: lowercase letters, uppercase letters, digits, and symbols. Each password has one or more characters of each selected set.
 
 Sepal has five dark color schemes.
+
+### Bank cards
+
+Select **New item** and then **Bank card**. Enter a title, the card number, the name on the card and the expiry date. The CVV/CVC is optional.
+
+The list shows only the last four digits of the card number. After you unlock the vault, you can show or copy the number and the CVV/CVC separately.
 
 ### SSH keys
 
@@ -84,7 +90,7 @@ Sepal imports data from these sources:
 
 An import file can have 256 MiB or less.
 
-Sepal exports the items to a CSV file, without the SSH key items. The export asks for the master password. That file is plain text, so delete it after use. On a disk with access lists, only your account, the system account, and the administrators can open the file. The private key of an SSH key item has its own export.
+Sepal exports only logins to a CSV file. The export asks for the master password. That file is plain text, so delete it after use. On a disk with access lists, only your account, the system account, and the administrators can open the file. The private key of an SSH key item has its own export.
 
 ### Protection during use
 

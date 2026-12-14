@@ -477,7 +477,7 @@ pub(crate) fn export(items: &[Item]) -> Result<Zeroizing<Vec<u8>>, csv::Error> {
     writer.write_record([
         "Title", "Username", "Password", "URL", "Notes", "TOTP", "Tags", "Favorite", "Fields",
     ])?;
-    for item in items.iter().filter(|item| item.kind != ItemKind::SshKey) {
+    for item in items.iter().filter(|item| item.kind == ItemKind::Login) {
         let fields = Zeroizing::new(fields_text(&item.fields));
         writer.write_record([
             item.title.as_str(),
@@ -791,7 +791,7 @@ mod tests {
     }
 
     #[test]
-    fn export_leaves_the_ssh_keys_out() {
+    fn export_leaves_the_ssh_keys_and_cards_out() {
         let mut login = Item::default();
         login.title = "Mail".to_owned();
         login.password = "pw".to_owned();
@@ -800,7 +800,12 @@ mod tests {
         key.title = "Server".to_owned();
         key.password = "passphrase".to_owned();
         key.private_key = b"private key file".to_vec();
-        let exported = export(&[login, key.clone()]).unwrap();
+        let mut card = Item::default();
+        card.kind = ItemKind::BankCard;
+        card.title = "Everyday".into();
+        card.card.number = "4242424242424242".into();
+        card.card.cvv = "012".into();
+        let exported = export(&[login, key.clone(), card]).unwrap();
         let again = parse(&exported).unwrap();
         assert_eq!(titles(&again), ["Mail"]);
         let text = String::from_utf8_lossy(&exported);

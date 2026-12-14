@@ -1,4 +1,6 @@
-use sepal_core::{Item, ItemId};
+use sepal_core::{Item, ItemId, ItemKind};
+
+use crate::card;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Filter {
@@ -60,14 +62,13 @@ fn contains_folded(field: &str, query: &str) -> bool {
     field.to_lowercase().contains(query)
 }
 
-/// The search finds the query in the title, the user name, the website, the tags and the notes.
-/// The search ignores the letter case.
 fn found(item: &Item, query: &str) -> bool {
     let query = query.trim().to_lowercase();
     if query.is_empty() {
         return true;
     }
     contains_folded(&item.title, &query)
+        || (item.kind == ItemKind::BankCard && card::suffix(&item.card.number).contains(&query))
         || contains_folded(&item.username, &query)
         || contains_folded(&item.url, &query)
         || contains_folded(&item.notes, &query)
@@ -167,9 +168,10 @@ pub(crate) fn host(url: &str) -> &str {
     host.rsplit_once('@').map_or(host, |(_, host)| host)
 }
 
-/// The second line of a row: the user name, or the host of the website.
 pub(crate) fn subtitle(item: &Item) -> String {
-    if item.username.is_empty() {
+    if item.kind == ItemKind::BankCard {
+        format!("•••• {}", card::suffix(&item.card.number))
+    } else if item.username.is_empty() {
         host(&item.url).to_owned()
     } else {
         item.username.clone()

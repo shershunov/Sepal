@@ -24,6 +24,7 @@ use slint::winit_030::winit::keyboard::ModifiersState;
 use slint::{ComponentHandle as _, Model as _, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use zeroize::{Zeroize as _, Zeroizing};
 
+use crate::card;
 use crate::clipboard::Clipboard;
 use crate::os::dialog::{self, Filter as FileFilter};
 use crate::palette::{self, Action};
@@ -160,6 +161,8 @@ struct State {
     visible: Vec<ItemId>,
     selected: Option<ItemId>,
     revealed: bool,
+    number_shown: bool,
+    cvv_shown: bool,
     /// Indexes of the hidden extra fields that the user revealed.
     revealed_fields: Vec<usize>,
     /// Items in the One-time codes section that show their code.
@@ -189,6 +192,8 @@ impl State {
 
     fn hide(&mut self) {
         self.revealed = false;
+        self.number_shown = false;
+        self.cvv_shown = false;
         self.revealed_fields.clear();
     }
 
@@ -391,13 +396,16 @@ fn import_message(added: usize, known: usize, one: &str, many: &str) -> String {
 }
 
 /// The CSV export leaves the SSH keys out, and the message gives their number.
-fn export_message(items: usize, keys: usize) -> String {
+fn export_message(items: usize, keys: usize, cards: usize) -> String {
     let noun = if items == 1 { "item" } else { "items" };
-    match keys {
-        0 => format!("Exported {items} {noun}"),
-        1 => format!("Exported {items} {noun}, skipped 1 SSH key"),
-        _ => format!("Exported {items} {noun}, skipped {keys} SSH keys"),
+    let mut message = format!("Exported {items} {noun}");
+    for (count, kind) in [(keys, "SSH key"), (cards, "bank card")] {
+        if count > 0 {
+            let plural = if count == 1 { "" } else { "s" };
+            message.push_str(&format!(", skipped {count} {kind}{plural}"));
+        }
     }
+    message
 }
 
 /// The items of one key import, and the files that need a note.
@@ -510,10 +518,14 @@ fn key_file_text(item: &Item) -> String {
 fn item_row(item: &Item, code_shown: bool, time: u64) -> ItemRow {
     let otp = code_shown.then(|| Otp::parse(&item.otp).ok()).flatten();
     let key = item.kind == ItemKind::SshKey;
+    let card = item.kind == ItemKind::BankCard;
     // The row of an SSH key shows the key type in the place of the user name or the website.
     let (subtitle, host) = if key {
         let kind = ssh::type_label(&item.public_key);
         (kind.clone(), kind)
+    } else if card {
+        let last = view::subtitle(item);
+        (last.clone(), last)
     } else {
         (view::subtitle(item), view::host(&item.url).to_owned())
     };
@@ -524,6 +536,7 @@ fn item_row(item: &Item, code_shown: bool, time: u64) -> ItemRow {
         username: item.username.as_str().into(),
         host: host.into(),
         key,
+        card,
         tags: ModelRc::new(VecModel::from(
             item.tags
                 .iter()
@@ -1412,8 +1425,27 @@ impl Controller {
         let modified = crate::os::time::local_date(item.modified)
             .map_or_else(String::new, |date| format!("{} {date}", text::EDITED));
         let key = item.kind == ItemKind::SshKey;
+        let card = item.kind == ItemKind::BankCard;
         session.set_detail(Detail {
             key,
+            card,
+            card_number: if !card {
+                SharedString::new()
+            } else if state.number_shown {
+                card::grouped(&item.card.number).into()
+            } else {
+                card::masked(&item.card.number).into()
+            },
+            card_holder: item.card.holder.as_str().into(),
+            card_expiry: item.card.expiry.as_str().into(),
+            card_cvv: if card && state.cvv_shown {
+                item.card.cvv.as_str().into()
+            } else {
+                SharedString::new()
+            },
+            number_shown: state.number_shown,
+            cvv_shown: state.cvv_shown,
+            has_cvv: !item.card.cvv.is_empty(),
             public_key: item.public_key.as_str().into(),
             fingerprint: ssh::fingerprint(&item.public_key).into(),
             key_file: if key {
@@ -1508,34 +1540,51 @@ impl Controller {
         self.copy_of(selected, field);
     }
 
-    fn copy_of(&self, id: Option<ItemId>, field: &str) {
-        let value: Option<(Zeroizing<String>, &str)> = {
-            let state = self.state.borrow();
-            let item = id.and_then(|id| state.vault.as_ref()?.item(id));
-            item.and_then(|item| {
-                let (value, message) = match field {
-                    "password" if item.kind == ItemKind::SshKey => {
-                        (item.password.clone(), text::PASSPHRASE_COPIED)
-                    }
-                    "password" => (item.password.clone(), text::PASSWORD_COPIED),
-                    "public-key" => (item.public_key.clone(), text::PUBLIC_KEY_COPIED),
-                    "fingerprint" => (ssh::fingerprint(&item.public_key), text::FINGERPRINT_COPIED),
-                    "username" => (item.username.clone(), text::USERNAME_COPIED),
-                    "url" => (item.url.clone(), text::WEBSITE_COPIED),
-                    "notes" => (item.notes.clone(), text::NOTES_COPIED),
-                    "otp" => (
-                        Otp::parse(&item.otp).map_or_else(
-                            |_| String::new(),
-                            |otp| otp.code(u64::try_from(now()).unwrap_or(0)),
-                        ),
-                        text::CODE_COPIED,
+    fn copy_value(
+        &self,
+        id: Option<ItemId>,
+        field: &str,
+    ) -> Option<(Zeroizing<String>, &'static str)> {
+        let state = self.state.borrow();
+        let item = id.and_then(|id| state.vault.as_ref()?.item(id));
+        item.and_then(|item| {
+            let (value, message) = match field {
+                "card-number" if item.kind == ItemKind::BankCard => {
+                    (item.card.number.clone(), "Card number copied")
+                }
+                "card-cvv" if item.kind == ItemKind::BankCard => {
+                    (item.card.cvv.clone(), "CVV/CVC copied")
+                }
+                "card-holder" if item.kind == ItemKind::BankCard => {
+                    (item.card.holder.clone(), "Cardholder copied")
+                }
+                "card-expiry" if item.kind == ItemKind::BankCard => {
+                    (item.card.expiry.clone(), "Expiry date copied")
+                }
+                "password" if item.kind == ItemKind::SshKey => {
+                    (item.password.clone(), text::PASSPHRASE_COPIED)
+                }
+                "password" => (item.password.clone(), text::PASSWORD_COPIED),
+                "public-key" => (item.public_key.clone(), text::PUBLIC_KEY_COPIED),
+                "fingerprint" => (ssh::fingerprint(&item.public_key), text::FINGERPRINT_COPIED),
+                "username" => (item.username.clone(), text::USERNAME_COPIED),
+                "url" => (item.url.clone(), text::WEBSITE_COPIED),
+                "notes" => (item.notes.clone(), text::NOTES_COPIED),
+                "otp" => (
+                    Otp::parse(&item.otp).map_or_else(
+                        |_| String::new(),
+                        |otp| otp.code(u64::try_from(now()).unwrap_or(0)),
                     ),
-                    _ => return None,
-                };
-                (!value.is_empty()).then(|| (Zeroizing::new(value), message))
-            })
-        };
-        let Some((value, message)) = value else {
+                    text::CODE_COPIED,
+                ),
+                _ => return None,
+            };
+            (!value.is_empty()).then(|| (Zeroizing::new(value), message))
+        })
+    }
+
+    fn copy_of(&self, id: Option<ItemId>, field: &str) {
+        let Some((value, message)) = self.copy_value(id, field) else {
             return;
         };
         let result = self.state.borrow_mut().clipboard.copy(&value);
@@ -1566,6 +1615,24 @@ impl Controller {
 
     fn reveal(&self, show: bool) {
         self.state.borrow_mut().revealed = show;
+        self.refresh_detail();
+    }
+
+    fn reveal_card(&self, field: &str, show: bool) {
+        {
+            let mut state = self.state.borrow_mut();
+            let Some(item) = state
+                .selected_item()
+                .filter(|item| item.kind == ItemKind::BankCard)
+            else {
+                return;
+            };
+            match field {
+                "card-number" => state.number_shown = show,
+                "card-cvv" if !item.card.cvv.is_empty() => state.cvv_shown = show,
+                _ => return,
+            }
+        }
         self.refresh_detail();
     }
 
@@ -1640,11 +1707,17 @@ impl Controller {
         }
     }
 
-    fn new_item(&self) {
+    fn new_item(&self, card: bool) {
         let Some(app) = self.app() else { return };
+        if self.state.borrow().vault.is_none() {
+            return;
+        }
+        self.state.borrow_mut().hide();
+        self.refresh_detail();
         let filter = self.state.borrow().filter();
         let session = app.global::<Session>();
         session.set_draft(Draft {
+            card,
             tags: match &filter {
                 Filter::Tag(tag) => tag.as_str().into(),
                 _ => SharedString::new(),
@@ -1660,6 +1733,8 @@ impl Controller {
 
     fn edit_item(&self) {
         let Some(app) = self.app() else { return };
+        self.state.borrow_mut().hide();
+        self.refresh_detail();
         let draft = {
             let state = self.state.borrow();
             let Some(item) = state.selected_item() else {
@@ -1676,6 +1751,12 @@ impl Controller {
                 notes: item.notes.as_str().into(),
                 favorite: item.favorite,
                 key: item.kind == ItemKind::SshKey,
+                card: item.kind == ItemKind::BankCard,
+                card_number: card::grouped(&item.card.number).into(),
+                card_holder: item.card.holder.as_str().into(),
+                card_expiry: item.card.expiry.as_str().into(),
+                card_cvv: item.card.cvv.as_str().into(),
+                focus_cvv: false,
             }
         };
         let fields: Vec<FieldRow> =
@@ -1801,6 +1882,18 @@ impl Controller {
             session.set_form_error(text::ENTER_OTP.into());
             return;
         }
+        let card = if draft.card {
+            match card::from_draft(draft) {
+                Ok(card) => Some(card),
+                Err((field, message)) => {
+                    session.set_form_error_field(field.into());
+                    session.set_form_error(message.into());
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         let rows: Vec<FieldRow> = self.draft_fields.iter().collect();
         if rows
             .iter()
@@ -1830,6 +1923,10 @@ impl Controller {
             let mut item = id
                 .and_then(|id| vault.item(id).cloned())
                 .unwrap_or_default();
+            if let Some(card) = card {
+                item.kind = ItemKind::BankCard;
+                item.card = card;
+            }
             title.clone_into(&mut item.title);
             draft.username.as_str().clone_into(&mut item.username);
             draft.password.as_str().clone_into(&mut item.password);
@@ -1852,12 +1949,12 @@ impl Controller {
         if saved.is_none() {
             return;
         }
+        session.set_editing(false);
         session.set_draft(Draft::default());
         self.draft_fields.set_vec(Vec::new());
         session.set_form_error(SharedString::new());
         session.set_generator_open(false);
         session.set_generated(SharedString::new());
-        session.set_editing(false);
         self.persist();
         self.refresh_all();
     }
@@ -1971,7 +2068,8 @@ impl Controller {
         self.state.borrow_mut().palette.clear();
         self.palette_rows.set_vec(Vec::new());
         match action {
-            Action::NewItem => self.new_item(),
+            Action::NewItem => self.new_item(false),
+            Action::NewCard => self.new_item(true),
             Action::Copy(field) => self.copy(field),
             Action::Edit => self.edit_item(),
             Action::ToggleFavorite => self.toggle_favorite(),
@@ -2318,6 +2416,11 @@ impl Controller {
                 .iter()
                 .filter(|item| item.kind == ItemKind::SshKey)
                 .count();
+            let cards = vault
+                .items()
+                .iter()
+                .filter(|item| item.kind == ItemKind::BankCard)
+                .count();
             // A disk without access lists, for example a USB drive with FAT, still gets the file.
             transfer::export(vault.items())
                 .map_err(|error| error.to_string())
@@ -2325,10 +2428,10 @@ impl Controller {
                     crate::os::file::write_private(path, &data, false)
                         .map_err(|error| error.to_string())
                 })
-                .map(|()| (vault.items().len() - keys, keys))
+                .map(|()| (vault.items().len() - keys - cards, keys, cards))
         };
         match result {
-            Ok((items, keys)) => self.toast(&export_message(items, keys)),
+            Ok((items, keys, cards)) => self.toast(&export_message(items, keys, cards)),
             Err(_) => self.show_error(text::EXPORT_FAILED),
         }
     }
@@ -2779,6 +2882,8 @@ pub(crate) fn connect(app: &AppWindow, settings: Settings, capture_allowed: bool
     session.on_toggle_code(|id| with(|c| c.toggle_code(&id)));
     session.on_copy_code(|id| with(|c| c.copy_code(&id)));
     session.on_reveal(|show| with(|c| c.reveal(show)));
+    session.on_reveal_card(|field, show| with(|c| c.reveal_card(&field, show)));
+    session.on_mask_number(|number| card::masked(&number).into());
     session.on_toggle_favorite(|| with(Controller::toggle_favorite));
     session.on_lock(|| with(Controller::lock));
     session.on_dismiss_report(|| {
@@ -2790,7 +2895,8 @@ pub(crate) fn connect(app: &AppWindow, settings: Settings, capture_allowed: bool
             }
         });
     });
-    session.on_new_item(|| with(Controller::new_item));
+    session.on_new_item(|| with(|c| c.new_item(false)));
+    session.on_new_card(|| with(|c| c.new_item(true)));
     session.on_edit_item(|| with(Controller::edit_item));
     session.on_delete_item(|| with(Controller::delete_item));
     session.on_save_draft(|draft| with(|c| c.save_draft(&draft)));
@@ -3159,6 +3265,9 @@ j2k3l-4m5n6",
             // The demo has no use for an item that the vault refuses.
             let _ = vault.add(item);
         }
+        if vault.add(card::sample()).is_err() {
+            return;
+        }
         if let Some(mut key) = ssh::sample("Build server") {
             key.tags = vec!["work".to_owned()];
             // The demo has no use for an item that the vault refuses.
@@ -3466,6 +3575,258 @@ mod tests {
         let mut found = find_in_memory(needles);
         found.sort_unstable();
         assert_eq!(found, (0..needles.len()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn card_secrets_stay_out_of_the_list_and_reveal_independently() {
+        let (app, window) = start();
+        let ids = open(vec![card::sample(), titled("Mail")], None);
+        let c = controller();
+        let session = app.global::<Session>();
+        let id = ids.first().copied();
+        c.select(id);
+        frame(&window);
+        let row = c.items.iter().find(|row| row.card).unwrap();
+        assert_eq!(row.subtitle, "•••• 1234");
+        assert_eq!(row.host, row.subtitle);
+        assert!(row.username.is_empty());
+        assert_eq!(session.get_detail().card_number, "•••• •••• •••• 1234");
+        assert!(session.get_detail().card_cvv.is_empty());
+        assert!(c.copy_value(id, "card-number").unwrap().0.as_str() == "4242424242421234");
+        assert!(c.copy_value(id, "card-cvv").unwrap().0.as_str() == "007");
+        assert!(!session.get_detail().number_shown);
+        session.invoke_reveal_card("card-cvv".into(), true);
+        assert!(session.get_detail().card_cvv == "007");
+        assert!(!session.get_detail().number_shown);
+        session.invoke_reveal_card("card-number".into(), true);
+        session.invoke_reveal_card("card-cvv".into(), false);
+        assert!(session.get_detail().card_cvv.is_empty());
+        assert!(session.get_detail().card_number == "4242 4242 4242 1234");
+        c.select(ids.get(1).copied());
+        c.select(id);
+        assert!(!session.get_detail().number_shown);
+        c.lock();
+        c.reveal_card("card-number", true);
+        assert!(session.get_detail().card_number.is_empty());
+        assert!(c.copy_value(id, "card-number").is_none());
+        assert!(c.copy_value(id, "card-cvv").is_none());
+    }
+
+    #[test]
+    fn deleting_a_visible_card_keeps_the_next_card_hidden() {
+        let (app, window) = start();
+        let mut second = card::sample();
+        second.title = "Travel".into();
+        second.card.number = "0012345678901234567".into();
+        let ids = open(vec![card::sample(), second], None);
+        let c = controller();
+        c.select(ids.first().copied());
+        let session = app.global::<Session>();
+        session.invoke_reveal_card("card-number".into(), true);
+        session.invoke_reveal_card("card-cvv".into(), true);
+        frame(&window);
+        session.invoke_delete_item();
+        frame(&window);
+        assert_eq!(session.get_detail().title, "Travel");
+        assert_eq!(session.get_detail().card_number, "•••• •••• •••• 4567");
+        assert!(session.get_detail().card_cvv.is_empty());
+        assert!(c.copy_value(ids.first().copied(), "card-number").is_none());
+    }
+
+    #[test]
+    fn card_form_saves_from_the_keyboard_and_keeps_the_number_on_edit() {
+        let (app, window) = start();
+        let session = app.global::<Session>();
+        open(vec![], None);
+        frame(&window);
+        session.invoke_new_card();
+        frame(&window);
+        type_text(&app, "Travel");
+        press(&app, Key::Tab);
+        type_text(&app, "0012 3456 7890 1234");
+        press(&app, Key::Tab);
+        press(&app, Key::Tab);
+        type_text(&app, "Anna Lake");
+        press(&app, Key::Tab);
+        type_text(&app, "0929");
+        press(&app, Key::Tab);
+        type_text(&app, "007");
+        frame(&window);
+        press_with_control(&app, Key::Return);
+        frame(&window);
+        assert!(
+            session.get_form_error().is_empty(),
+            "{}",
+            session.get_form_error()
+        );
+        assert!(!session.get_editing());
+        let c = controller();
+        let id = c.state.borrow().selected;
+        assert!(c.copy_value(id, "card-number").unwrap().0.as_str() == "0012345678901234");
+        assert!(c.copy_value(id, "card-cvv").unwrap().0.as_str() == "007");
+        assert_eq!(session.get_detail().card_expiry, "09/29");
+        assert_eq!(session.get_detail().card_holder, "Anna Lake");
+        c.edit_item();
+        frame(&window);
+        press_with_control(&app, Key::Return);
+        frame(&window);
+        assert!(!session.get_editing());
+        assert!(c.copy_value(id, "card-number").unwrap().0.as_str() == "0012345678901234");
+        c.edit_item();
+        let mut draft = session.get_draft();
+        draft.card_cvv = "5".into();
+        session.invoke_save_draft(draft.clone());
+        assert!(session.get_editing());
+        assert_eq!(session.get_form_error_field(), "card-cvv");
+        draft.card_cvv = SharedString::new();
+        session.invoke_save_draft(draft);
+        assert!(!session.get_detail().has_cvv);
+        assert!(c.copy_value(id, "card-cvv").is_none());
+        assert_eq!(c.items.row_count(), 1);
+    }
+
+    #[test]
+    fn a_lock_leaves_no_copy_of_a_card_number() {
+        let (app, window) = start();
+        let number = generator::generate(&Options {
+            length: 19,
+            uppercase: false,
+            lowercase: false,
+            symbols: false,
+            digits: true,
+            avoid_similar: false,
+        })
+        .unwrap();
+        let needles = [Needle::new(&number), Needle::new(&card::grouped(&number))];
+        let mut item = card::sample();
+        number.as_str().clone_into(&mut item.card.number);
+        let ids = open(vec![item], Some(a_path_without_a_file()));
+        let c = controller();
+        c.select(ids.first().copied());
+        c.reveal_card("card-number", true);
+        frame(&window);
+        drop(number);
+        assert_held(&needles);
+        c.edit_item();
+        frame(&window);
+        press(&app, Key::Tab);
+        frame(&window);
+        c.lock();
+        turn();
+        assert!(app.global::<Session>().get_draft().card_number.is_empty());
+        assert_eq!(find_in_memory(&needles), Vec::<usize>::new());
+    }
+
+    fn click(app: &AppWindow, x: f32, y: f32) {
+        let position = slint::LogicalPosition::new(x, y);
+        let button = slint::platform::PointerEventButton::Left;
+        app.window()
+            .dispatch_event(SlintEvent::PointerPressed { position, button });
+        app.window()
+            .dispatch_event(SlintEvent::PointerReleased { position, button });
+    }
+
+    #[test]
+    fn new_item_opens_a_card_and_keeps_input_when_the_window_narrows() {
+        let (app, window) = start();
+        open(vec![], None);
+        frame(&window);
+        let session = app.global::<Session>();
+        session.invoke_new_item();
+        frame(&window);
+        type_text(&app, "Travel");
+        click(&app, 830.0, 88.0);
+        frame(&window);
+        assert!(session.get_draft().card);
+        assert_eq!(session.get_draft().title, "Travel");
+        press(&app, Key::Tab);
+        type_text(&app, "4242424242421234");
+        press(&app, Key::Tab);
+        press(&app, Key::Tab);
+        type_text(&app, "Anna Lake");
+        press(&app, Key::Tab);
+        type_text(&app, "09/29");
+        frame(&window);
+        app.window().set_size(PhysicalSize::new(380, 480));
+        frame(&window);
+        frame(&window);
+        press_with_control(&app, Key::Return);
+        frame(&window);
+        assert!(
+            session.get_form_error().is_empty(),
+            "{}",
+            session.get_form_error()
+        );
+        assert!(!session.get_editing());
+        assert_eq!(session.get_detail().card_number, "•••• •••• •••• 1234");
+        assert!(!session.get_detail().has_cvv);
+    }
+
+    #[test]
+    fn add_code_on_a_card_focuses_the_field_and_saves_to_disk() {
+        let (app, window) = start();
+        let folder = test_folder("bank-card");
+        let path = folder.join("Vault.sepal");
+        let mut item = card::sample();
+        item.card.cvv.clear();
+        let ids = open(vec![item], Some(path.clone()));
+        let id = *ids.first().unwrap();
+        controller().select(Some(id));
+        app.window().set_size(PhysicalSize::new(380, 480));
+        frame(&window);
+        frame(&window);
+        click(&app, 320.0, 425.0);
+        frame(&window);
+        let session = app.global::<Session>();
+        assert!(session.get_editing());
+        type_text(&app, "0042");
+        press_with_control(&app, Key::Return);
+        frame(&window);
+        assert!(!session.get_editing());
+        assert!(session.get_detail().has_cvv);
+        assert!(!session.get_detail().cvv_shown);
+        let bytes = store::read(&path).unwrap();
+        let reopened = Vault::open(&bytes, MASTER.as_bytes()).unwrap();
+        let saved = reopened.vault.item(id).unwrap();
+        assert!(saved.card.cvv == "0042");
+        assert!(saved.card.number == "4242424242421234");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn card_copy_buttons_request_the_right_fields_without_revealing_them() {
+        let (app, window) = start();
+        let ids = open(vec![card::sample()], None);
+        let c = controller();
+        c.select(ids.first().copied());
+        let session = app.global::<Session>();
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let copy = requests.clone();
+        session.on_copy(move |field| copy.borrow_mut().push(field.to_string()));
+        frame(&window);
+        for (x, y) in [
+            (1025.0, 293.0),
+            (1031.0, 485.0),
+            (900.0, 397.0),
+            (1025.0, 397.0),
+        ] {
+            click(&app, x, y);
+        }
+        assert_eq!(
+            *requests.borrow(),
+            ["card-number", "card-cvv", "card-holder", "card-expiry"]
+        );
+        assert!(!session.get_detail().number_shown && !session.get_detail().cvv_shown);
+        click(&app, 986.0, 293.0);
+        assert!(session.get_detail().number_shown && !session.get_detail().cvv_shown);
+        click(&app, 989.0, 486.0);
+        assert!(session.get_detail().cvv_shown);
+        session.invoke_edit_item();
+        frame(&window);
+        press(&app, Key::Escape);
+        frame(&window);
+        assert!(!session.get_editing());
+        assert!(!session.get_detail().number_shown && !session.get_detail().cvv_shown);
     }
 
     #[test]
@@ -3901,9 +4262,19 @@ mod tests {
 
     #[test]
     fn export_message_names_the_skipped_ssh_keys() {
-        assert_eq!(export_message(1, 0), "Exported 1 item");
-        assert_eq!(export_message(3, 1), "Exported 3 items, skipped 1 SSH key");
-        assert_eq!(export_message(0, 2), "Exported 0 items, skipped 2 SSH keys");
+        assert_eq!(export_message(1, 0, 0), "Exported 1 item");
+        assert_eq!(
+            export_message(3, 1, 0),
+            "Exported 3 items, skipped 1 SSH key"
+        );
+        assert_eq!(
+            export_message(0, 2, 0),
+            "Exported 0 items, skipped 2 SSH keys"
+        );
+        assert_eq!(
+            export_message(1, 0, 2),
+            "Exported 1 item, skipped 2 bank cards"
+        );
     }
 
     #[test]

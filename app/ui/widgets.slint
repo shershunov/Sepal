@@ -206,6 +206,7 @@ export component TipAnchor inherits Rectangle {
 
 // The kind is "", "primary", "ghost", "danger" or "icon".
 export component Button inherits Rectangle {
+    in property <brush> icon-ink: root.ink;
     in property <string> text;
     in property <string> icon;
     in property <string> kind;
@@ -282,7 +283,7 @@ export component Button inherits Rectangle {
                 height: 16px;
                 d: root.icon;
                 sw: 1.8;
-                ink: root.on ? Theme.p.accent : root.ink;
+                ink: root.on ? Theme.p.accent : root.icon-ink;
                 fill: root.on ? Theme.p.accent : transparent;
             }
         }
@@ -323,6 +324,8 @@ component FieldFrame inherits Rectangle {
 // A password field hides its text until `revealed` is true.
 export component Field inherits Rectangle {
     in-out property <string> text;
+    in property <string> mask;
+    property <bool> use-mask: root.mask != "" && root.text != "" && !root.revealed && !input.has-focus;
     in property <string> placeholder;
     in property <string> label;
     in property <bool> enabled: true;
@@ -334,6 +337,7 @@ export component Field inherits Rectangle {
     in property <length> end-space;
     callback edited(string);
     callback accepted();
+    callback submit() -> bool;
     // Runs at each key that reaches the field.
     callback typed();
     out property <bool> has-focus: input.has-focus;
@@ -349,15 +353,15 @@ export component Field inherits Rectangle {
         focused: input.has-focus;
         invalid: root.invalid;
     }
-    if root.text == "": Text {
+    if root.text == "" || root.use-mask: Text {
         x: Theme.control-padding;
         width: max(0px, root.width - 2 * Theme.control-padding - root.end-space);
         height: root.height;
         vertical-alignment: center;
-        text: root.placeholder;
-        font-family: Theme.ui-font;
+        text: root.use-mask ? root.mask : root.placeholder;
+        font-family: root.use-mask ? Theme.mono-font : Theme.ui-font;
         font-size: Theme.text-sm;
-        color: Theme.p.text-muted;
+        color: root.use-mask ? Theme.p.text-primary : Theme.p.text-muted;
         overflow: elide;
     }
     // The text of a long value stays inside the field, clear of the buttons.
@@ -368,6 +372,7 @@ export component Field inherits Rectangle {
         clip: true;
     input := TextInput {
         width: parent.width;
+        opacity: root.use-mask ? 0 : 1;
         height: root.height;
         vertical-alignment: center;
         text <=> root.text;
@@ -382,6 +387,9 @@ export component Field inherits Rectangle {
         }
         key-pressed(event) => {
             root.typed();
+            if event.modifiers.control && event.text == Key.Return && root.submit() {
+                return accept;
+            }
             if event.modifiers.control && !event.modifiers.shift && self.input-type != InputType.password && self.anchor-position-byte-offset != self.cursor-position-byte-offset {
                 if event.text == "c" || event.text == "C" {
                     TextClip.copy(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset);
@@ -807,13 +815,14 @@ export component Tag inherits Rectangle {
 
 export component FormRow inherits VerticalLayout {
     in property <string> label;
+    in property <color> label-ink: Theme.p.text-secondary;
     in property <string> hint;
     spacing: 6px;
     Line {
         text: root.label;
         font-size: Theme.text-sm;
         font-weight: 500;
-        color: Theme.p.text-secondary;
+        color: root.label-ink;
     }
     @children
     if root.hint != "": Text {

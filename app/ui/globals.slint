@@ -18,6 +18,7 @@ export struct ItemRow {
     favorite: bool,
     // The item is an SSH key.
     key: bool,
+    card: bool,
     has-otp: bool,
     // The one-time code shows in the list only after a click on it.
     code-shown: bool,
@@ -55,6 +56,14 @@ export struct Detail {
     // The key type, the file format and the passphrase state of the private key file, for example
     // "Ed25519, OpenSSH format, without a passphrase".
     key-file: string,
+    card: bool,
+    card-number: string,
+    card-holder: string,
+    card-expiry: string,
+    card-cvv: string,
+    number-shown: bool,
+    cvv-shown: bool,
+    has-cvv: bool,
 }
 
 // An extra field of an item. The details get the value of a hidden field only after the user
@@ -79,6 +88,12 @@ export struct Draft {
     // The item is an SSH key. Its form has the title, the passphrase, the tags, the notes and the
     // favorite switch.
     key: bool,
+    card: bool,
+    card-number: string,
+    card-holder: string,
+    card-expiry: string,
+    card-cvv: string,
+    focus-cvv: bool,
 }
 
 // The icon is a name that the palette maps to an icon.
@@ -191,6 +206,8 @@ export global Session {
     in property <bool> group-by-tag: true;
     callback set-group-by-tag(bool);
     callback reveal(bool);
+    callback reveal-card(string, bool);
+    pure callback mask-number(string) -> string;
     // The list shows the section One-time codes: each row with a code has its code, hidden
     // until a click.
     in property <bool> codes-view;
@@ -206,10 +223,10 @@ export global Session {
     in-out property <bool> editing;
     in-out property <Draft> draft;
     in-out property <string> form-error;
-    // The field of the form error: "title", "otp", "fields" or "password".
     in property <string> form-error-field;
     in-out property <bool> confirm-delete;
     callback new-item();
+    callback new-card();
     callback edit-item();
     callback delete-item();
     callback save-draft(Draft);

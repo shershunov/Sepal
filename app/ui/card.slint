@@ -1,0 +1,276 @@
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { BrandMark, Button, Field, FormRow, Line } from "widgets.slint";
+import { Session } from "globals.slint";
+
+export component CardIcon inherits Rectangle {
+    in property <color> ink;
+    in property <color> stripe;
+    width: 17px;
+    height: 12px;
+    border-radius: 3px;
+    background: ink;
+    Rectangle {
+        y: 3px;
+        height: 2px;
+        background: root.stripe;
+    }
+}
+
+component Chip inherits Rectangle {
+    width: 42px;
+    height: 32px;
+    border-radius: 7px;
+    background: @linear-gradient(120deg, #c7c1af, #f5edda, #bdb5a8, #f0ebdc);
+    for i in 2: Rectangle {
+        x: 12px + i * 17px;
+        width: 1px;
+        background: #665f7088;
+    }
+    for i in 2: Rectangle {
+        y: 10px + i * 11px;
+        height: 1px;
+        background: #665f7088;
+    }
+    Rectangle {
+        width: 21px;
+        height: 22px;
+        border-radius: 5px;
+        border-color: #686373;
+        border-width: 1px;
+        background: #d8d1c2;
+    }
+}
+
+component CardFace inherits Rectangle {
+    out property <length> inset: self.width < 380px ? 16px : 22px;
+    height: max(216px, min(self.width * 0.61, 276px), content.preferred-height);
+    border-radius: Theme.radius-surface;
+    background: @linear-gradient(55deg, Theme.p.accent.darker(1.7), Theme.p.accent.darker(1.3) 50%, Theme.p.accent.darker(0.25));
+    clip: true;
+    for i in 36: Path {
+        width: root.width;
+        height: root.height;
+        viewbox-width: 1000;
+        viewbox-height: 600;
+        commands: "M-20 \{230 + i * 11} C520 \{510 - i * 20} 640 \{440 + i * 15} 1100 \{i * 6 - 48} M\{420 - i * 7} 690 C700 \{400 + i * 7} 810 \{i * 21} 1120 \{440 - i * 11}";
+        stroke: #e1dfff30;
+        stroke-width: 0.7px;
+        fill: transparent;
+    }
+    content := VerticalLayout {
+        padding: root.inset;
+        spacing: 12px;
+        HorizontalLayout {
+            Chip { }
+            Rectangle { }
+            VerticalLayout {
+                alignment: center;
+                BrandMark {
+                    pitch: 6px;
+                    dot: 4px;
+                }
+            }
+        }
+        @children
+    }
+}
+
+component CardAction inherits Button {
+    kind: "icon";
+    height-of: 34px;
+    icon-ink: Theme.p.text-primary;
+}
+
+component CardValue inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <string> field;
+    in property <bool> mono;
+    spacing: 4px;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        spacing: 3px;
+        Line {
+            text: root.label;
+            line: 17px;
+            font-size: Theme.text-xs;
+            color: Theme.p.text-primary;
+        }
+        Text {
+            text: root.value;
+            color: Theme.p.text-primary;
+            font-family: root.mono ? Theme.mono-font : Theme.ui-font;
+            font-weight: 500;
+            font-size: Theme.text-base;
+            wrap: word-wrap;
+        }
+    }
+    VerticalLayout {
+        alignment: end;
+        CardAction {
+            icon: Icons.copy;
+            tooltip: "Copy " + root.label.to-lowercase();
+            clicked => { Session.copy(root.field); }
+        }
+    }
+}
+
+export component CardView inherits CardFace {
+    Rectangle { vertical-stretch: 1; }
+    HorizontalLayout {
+        spacing: 4px;
+        Text {
+            horizontal-stretch: 1;
+            text: Session.detail.card-number;
+            color: Theme.p.text-primary;
+            font-family: Theme.mono-font;
+            font-weight: 500;
+            min-width: 0px;
+            font-size: clamp(14px, (root.width - 2 * root.inset - 80px) / (max(1, Session.detail.card-number.character-count) * 0.61), 23px);
+            vertical-alignment: center;
+        }
+        CardAction {
+            icon: Session.detail.number-shown ? Icons.eye-off : Icons.eye;
+            tooltip: Session.detail.number-shown ? "Hide card number" : "Show card number";
+            clicked => { Session.reveal-card("card-number", !Session.detail.number-shown); }
+        }
+        CardAction {
+            icon: Icons.copy;
+            tooltip: "Copy card number";
+            clicked => { Session.copy("card-number"); }
+        }
+    }
+    Rectangle { vertical-stretch: 1; }
+    HorizontalLayout {
+        spacing: 16px;
+        CardValue {
+            label: "Cardholder";
+            value: Session.detail.card-holder;
+            field: "card-holder";
+            horizontal-stretch: 1;
+        }
+        CardValue {
+            width: 110px;
+            label: "Expiry date";
+            value: Session.detail.card-expiry;
+            field: "card-expiry";
+            mono: true;
+        }
+    }
+}
+
+component CardInput inherits Field {
+    in property <bool> secret;
+    property <bool> show;
+    mono: true;
+    password: secret;
+    revealed: show;
+    end-space: secret ? 34px : 0px;
+    if root.secret: Button {
+        kind: "icon";
+        height-of: 34px;
+        width: 34px;
+        x: root.width - self.width - 4px;
+        icon: root.show ? Icons.eye-off : Icons.eye;
+        tooltip: (root.show ? "Hide " : "Show ") + root.label;
+        clicked => { root.show = !root.show; }
+    }
+}
+
+export component CardEditor inherits VerticalLayout {
+    callback save();
+    callback show-range(length, length);
+    in-out property <string> number;
+    in-out property <string> holder;
+    in-out property <string> expiry;
+    in-out property <string> cvv;
+    property <string> error: Session.form-error == "" ? "" : Session.form-error-field;
+    spacing: 16px;
+    property <bool> face-focused: number-input.has-focus || holder-input.has-focus || expiry-input.has-focus;
+    changed face-focused => {
+        if self.face-focused {
+            self.show-range(0px, face.height);
+        }
+    }
+    changed error => {
+        if self.error == "card-cvv" {
+            self.show-range(code-row.y, self.height);
+        } else if self.error != "" && self.error != "title" {
+            self.show-range(face.inset + 32px, code-row.y);
+        }
+    }
+    face := CardFace {
+        FormRow {
+            label: "Card number";
+            label-ink: Theme.p.text-primary;
+            number-input := CardInput {
+                submit => { root.save(); return true; }
+                label: "Card number";
+                placeholder: "0000 0000 0000 0000";
+                text <=> root.number;
+                secret: true;
+                mask: Session.mask-number(root.number);
+                invalid: root.error == "card-number";
+            }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            FormRow {
+                horizontal-stretch: 1;
+                label: "Cardholder";
+                label-ink: Theme.p.text-primary;
+                holder-input := Field {
+                    submit => { root.save(); return true; }
+                    text <=> root.holder;
+                    label: "Cardholder";
+                    placeholder: "Name on card";
+                    invalid: root.error == "card-holder";
+                }
+            }
+            FormRow {
+                width: 108px;
+                label: "Expiry date";
+                label-ink: Theme.p.text-primary;
+                expiry-input := CardInput {
+                    submit => { root.save(); return true; }
+                    label: "Expiry date";
+                    placeholder: "MM/YY";
+                    text <=> root.expiry;
+                    invalid: root.error == "card-expiry";
+                }
+            }
+        }
+    }
+    if root.error != "" && root.error != "title" && root.error != "card-cvv": Text {
+        text: Session.form-error;
+        color: Theme.p.danger-ink;
+        font-size: Theme.text-xs;
+        wrap: word-wrap;
+    }
+    code-row := FormRow {
+        label: "CVV/CVC (optional)";
+        CardInput {
+            init => {
+                if Session.draft.focus-cvv { self.focus-input(); }
+            }
+            submit => { root.save(); return true; }
+            changed has-focus => {
+                if self.has-focus {
+                    root.show-range(code-row.y, root.height);
+                }
+            }
+            secret: true;
+            label: "CVV/CVC";
+            text <=> root.cvv;
+            placeholder: "3 or 4 digits";
+            invalid: root.error == "card-cvv";
+        }
+        if root.error == "card-cvv": Text {
+            text: Session.form-error;
+            color: Theme.p.danger-ink;
+            font-size: Theme.text-xs;
+            wrap: word-wrap;
+        }
+    }
+}

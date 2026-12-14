@@ -3,6 +3,7 @@ import { Icons } from "icons.slint";
 import { BrandMark, Button, Field, FocusRing, FormRow, Icon, KeyFocus, Line, Scroll, SearchField, Slider, SwitchRow, Tag, TextArea, TipAnchor } from "widgets.slint";
 import { DragArea, WindowControls } from "frame.slint";
 import { PasswordField } from "unlock.slint";
+import { CardEditor, CardIcon, CardView } from "card.slint";
 import { SettingsView } from "settings.slint";
 import { Draft, FieldRow, ItemRow, Session } from "globals.slint";
 
@@ -70,7 +71,7 @@ export global VaultText {
     out property <string> keepass-import: "Import";
     out property <string> keepass-busy: "Importing…";
     out property <string> export-title: "Export unencrypted items?";
-    out property <string> export-body: "Anyone who opens the CSV file can read all passwords, setup keys, and hidden values. Delete the file after use.";
+    out property <string> export-body: "The CSV file includes logins only. Anyone who opens it can read passwords, setup keys, and hidden values. Delete the file after use.";
     out property <string> export: "Export";
     out property <string> master-password: "Master password";
     out property <string> fields: "Extra fields";
@@ -299,7 +300,11 @@ component ItemRowView inherits Rectangle {
                     height: 26px;
                     border-radius: Theme.radius-small;
                     background: root.current ? Theme.p.accent-muted : Theme.p.bg-surface-alt;
-                    Text {
+                    if root.entry.card: CardIcon {
+                        ink: root.current ? Theme.p.accent : Theme.p.text-secondary;
+                        stripe: Theme.p.bg-surface-alt;
+                    }
+                    if !root.entry.card: Text {
                         text: root.entry.letter;
                         font-family: Theme.ui-font;
                         font-size: Theme.text-xs;
@@ -328,7 +333,7 @@ component ItemRowView inherits Rectangle {
                     color: Theme.p.text-muted;
                 }
             }
-            if area.has-hover && root.wide && !Session.codes-view: HorizontalLayout {
+            if area.has-hover && root.wide && !Session.codes-view && !root.entry.card: HorizontalLayout {
                 spacing: 2px;
                 horizontal-stretch: 0;
                 VerticalLayout {
@@ -597,6 +602,7 @@ export component ItemList inherits Rectangle {
 }
 
 component ValueRow inherits Rectangle {
+    in property <string> mask: "••••••••••••";
     in property <string> label;
     in property <string> value;
     in property <bool> mono;
@@ -627,7 +633,7 @@ component ValueRow inherits Rectangle {
                 color: Theme.p.text-muted;
             }
             Text {
-                text: root.secret && !root.revealed ? "••••••••••••" : root.value;
+                text: root.secret && !root.revealed ? root.mask : root.value;
                 font-family: root.mono || root.secret ? Theme.mono-font : Theme.ui-font;
                 font-size: Theme.text-base;
                 color: Theme.p.text-primary;
@@ -876,6 +882,52 @@ export component DetailView inherits Rectangle {
                 alignment: start;
                 for tag in Session.detail.tags: Tag {
                     text: tag;
+                }
+            }
+            if Session.detail.card: CardView { }
+            if Session.detail.card && Session.detail.has-cvv: Block {
+                ValueRow {
+                    label: "CVV/CVC";
+                    mask: "•••";
+                    secret: true;
+                    revealed: Session.detail.cvv-shown;
+                    value: Session.detail.card-cvv;
+                    copy-tip: "Copy CVV/CVC";
+                    copy => { Session.copy("card-cvv"); }
+                    reveal(show) => { Session.reveal-card("card-cvv", show); }
+                }
+            }
+            if Session.detail.card && !Session.detail.has-cvv: Block {
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 8px;
+                    height: 58px;
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        Line {
+                            text: "CVV/CVC";
+                            color: Theme.p.text-muted;
+                            font-size: Theme.text-xs;
+                        }
+                        Line {
+                            text: "Not saved";
+                            color: Theme.p.text-secondary;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Button {
+                            kind: "ghost";
+                            icon: Icons.plus;
+                            text: VaultText.add;
+                            accessible-name: "Add CVV/CVC";
+                            clicked => {
+                                Session.edit-item();
+                                Session.draft.focus-cvv = true;
+                            }
+                        }
+                    }
                 }
             }
             if Session.detail.key: Block {
@@ -1550,12 +1602,27 @@ export component FormView inherits Rectangle {
                 font-weight: 600;
                 color: Theme.p.text-primary;
             }
+            if root.item-id == "": VerticalLayout {
+                alignment: center;
+                Button {
+                    text: "Bank card";
+                    enabled: username.text == "" && password.text == "" && url.text == "" && otp.text == "" && Session.draft-fields.length == 0;
+                    clicked => {
+                        Session.new-card();
+                        Session.draft.title = title.text;
+                        Session.draft.tags = tags.text;
+                        Session.draft.notes = notes.text;
+                        Session.draft.favorite = root.favorite;
+                    }
+                }
+            }
             // An SSH key item comes from a key file, so the form of a new item offers the import.
             if root.item-id == "": VerticalLayout {
                 alignment: center;
                 Button {
-                    kind: "ghost";
-                    text: VaultText.import-keys;
+                    kind: root.width < 450px ? "icon" : "ghost";
+                    text: root.width < 450px ? "" : VaultText.import-keys;
+                    tooltip: VaultText.import-keys;
                     icon: Icons.key-round;
                     clicked => {
                         Session.cancel-form();
@@ -1726,32 +1793,39 @@ export component FormView inherits Rectangle {
     }
 }
 
-// The form of an SSH key item. The private key and the public key come from the key files, so the
-// form has no fields for them.
-export component KeyFormView inherits Rectangle {
+component KeyOrCardForm inherits Rectangle {
     property <bool> favorite: Session.draft.favorite;
+    property <string> passphrase: Session.draft.password;
+    property <string> card-number: Session.draft.card-number;
+    property <string> card-holder: Session.draft.card-holder;
+    property <string> card-expiry: Session.draft.card-expiry;
+    property <string> card-cvv: Session.draft.card-cvv;
     function save() {
         if !Session.busy {
             Session.save-draft({
                 id: Session.draft.id,
                 title: title.text,
                 username: Session.draft.username,
-                password: passphrase.text,
+                password: root.passphrase,
                 url: Session.draft.url,
                 otp: Session.draft.otp,
                 tags: tags.text,
                 notes: notes.text,
                 favorite: root.favorite,
-                key: true,
+                key: Session.draft.key,
+                card: Session.draft.card,
+                card-number: root.card-number,
+                card-holder: root.card-holder,
+                card-expiry: root.card-expiry,
+                card-cvv: root.card-cvv,
             });
         }
     }
     init => {
         title.text = Session.draft.title;
-        passphrase.text = Session.draft.password;
         tags.text = Session.draft.tags;
         notes.text = Session.draft.notes;
-        title.focus-input();
+        if !Session.draft.focus-cvv { title.focus-input(); }
     }
     // Esc and Ctrl+Enter of the fields reach this scope.
     FocusScope {
@@ -1787,13 +1861,13 @@ export component KeyFormView inherits Rectangle {
                 Line {
                     line: 40px;
                     horizontal-stretch: 1;
-                    text: VaultText.edit-key-title;
+                    text: Session.draft.key ? VaultText.edit-key-title : Session.draft.id == "" ? "New bank card" : "Edit bank card";
                     font-size: Theme.text-md;
                     font-weight: 600;
                     color: Theme.p.text-primary;
                 }
             }
-            Scroll {
+            form-scroll := Scroll {
                 vertical-stretch: 1;
                 content-height: fields.preferred-height;
                 fields := VerticalLayout {
@@ -1806,15 +1880,34 @@ export component KeyFormView inherits Rectangle {
                         label: VaultText.title;
                         title := Field {
                             label: VaultText.title;
+                            submit => { root.save(); return true; }
+                            changed has-focus => {
+                                if self.has-focus { form-scroll.show-range(0px, 80px); }
+                            }
                             invalid: Session.form-error-field == "title" && Session.form-error != "";
+                            changed invalid => {
+                                if self.invalid { form-scroll.show-range(0px, 100px); }
+                            }
                         }
                         if Session.form-error-field == "title" && Session.form-error != "": FormError {
                             text: Session.form-error;
                         }
                     }
-                    FormRow {
+                    if Session.draft.card: CardEditor {
+                        save => { root.save(); }
+                        show-range(top, bottom) => {
+                            form-scroll.show-range(self.y + top, self.y + bottom);
+                        }
+                        number <=> root.card-number;
+                        holder <=> root.card-holder;
+                        expiry <=> root.card-expiry;
+                        cvv <=> root.card-cvv;
+                    }
+                    if Session.draft.key: FormRow {
                         label: VaultText.passphrase;
-                        passphrase := PasswordField {
+                        PasswordField {
+                            text <=> root.passphrase;
+                            submit => { root.save(); return true; }
                             label: VaultText.passphrase;
                             invalid: Session.form-error-field == "password" && Session.form-error != "";
                         }
@@ -1822,10 +1915,14 @@ export component KeyFormView inherits Rectangle {
                             text: Session.form-error;
                         }
                     }
-                    FormRow {
+                    tags-row := FormRow {
                         label: VaultText.tags;
                         tags := Field {
                             label: VaultText.tags;
+                            submit => { root.save(); return true; }
+                            changed has-focus => {
+                                if self.has-focus { form-scroll.show-range(tags-row.y, tags-row.y + tags-row.height); }
+                            }
                             placeholder: VaultText.tags-placeholder;
                         }
                     }
@@ -1866,7 +1963,7 @@ export component KeyFormView inherits Rectangle {
                         alignment: center;
                         Button {
                             kind: "primary";
-                            text: Session.busy ? VaultText.checking : VaultText.save;
+                            text: Session.busy ? VaultText.checking : Session.draft.id == "" ? VaultText.add : VaultText.save;
                             key: "Ctrl+Enter";
                             enabled: !Session.busy;
                             clicked => {
@@ -2030,31 +2127,22 @@ export component WorkArea inherits Rectangle {
             vertical-stretch: 1;
             SettingsView { }
         }
-        if Theme.compact && !Session.settings-open: Rectangle {
+        if !Session.settings-open: HorizontalLayout {
             vertical-stretch: 1;
-            if Session.editing && !Session.draft.key: FormView { }
-            if Session.editing && Session.draft.key: KeyFormView { }
-            if !Session.editing && Session.selected != "": DetailView {
-                with-back: true;
-            }
-            if !Session.editing && Session.selected == "": ItemList { }
-        }
-        if !Theme.compact && !Session.settings-open: HorizontalLayout {
-            vertical-stretch: 1;
-            padding-right: 8px;
-            padding-bottom: 8px;
-            ItemList {
+            padding-right: Theme.compact ? 0px : 8px;
+            padding-bottom: Theme.compact ? 0px : 8px;
+            if !Theme.compact || !root.panel-open: ItemList {
                 horizontal-stretch: 1;
             }
             if root.panel-open: Rectangle {
                 horizontal-stretch: 0.8;
-                min-width: 400px;
-                max-width: 560px;
+                min-width: Theme.compact ? 0px : 400px;
+                max-width: Theme.compact ? 640px : 560px;
                 border-radius: Theme.radius-surface - 6px;
-                background: Theme.p.bg-surface.with-alpha(0.45);
-                if Session.editing && !Session.draft.key: FormView { }
-                if Session.editing && Session.draft.key: KeyFormView { }
-                if !Session.editing: DetailView { }
+                background: Theme.compact ? transparent : Theme.p.bg-surface.with-alpha(0.45);
+                if Session.editing && !Session.draft.key && !Session.draft.card: FormView { }
+                if Session.editing && (Session.draft.key || Session.draft.card): KeyOrCardForm { }
+                if !Session.editing: DetailView { with-back: Theme.compact; }
             }
         }
     }
