@@ -239,6 +239,34 @@ fn vault_with_ssh_keys(count: usize) -> (Vec<u8>, Vec<Item>) {
     (vault.to_file_bytes().unwrap(), items)
 }
 
+fn vault_with_bank_cards() -> (Vec<u8>, Vec<Item>) {
+    let (logins, _) = vault_with_items(1);
+    let mut vault = Vault::open(&logins, PASSWORD).unwrap().vault;
+    for (number, code) in [("001234567890", ""), ("0123456789012345678", "0007")] {
+        let mut item = Item::default();
+        item.kind = ItemKind::BankCard;
+        item.title = "Travel".into();
+        item.card.number = number.into();
+        item.card.holder = "Anna Lake".into();
+        item.card.expiry = "09/29".into();
+        item.card.cvv = code.into();
+        vault.add(item).unwrap();
+    }
+    (vault.to_file_bytes().unwrap(), vault.items().to_vec())
+}
+
+#[test]
+fn open_restores_bank_cards_with_and_without_a_code() {
+    let (mut file, items) = vault_with_bank_cards();
+    let start = header_len(&file);
+    let size = usize::try_from(crate::stripe::SHARD_SIZE).unwrap();
+    file.get_mut(start..start + size).unwrap().fill(0);
+    let opened = Vault::open(&file, PASSWORD).unwrap();
+    assert!(opened.report.restored_shards > 0);
+    assert!(opened.report.is_fully_restored());
+    assert_eq!(opened.vault.items(), items.as_slice());
+}
+
 #[test]
 fn open_restores_a_small_vault_with_an_ssh_key() {
     let (mut file, items) = vault_with_ssh_keys(1);
@@ -557,6 +585,7 @@ fn stress_open_of_damaged_files() {
     let vaults: Vec<(Vec<u8>, Vec<Item>)> = [0, 1, 3, 20, 80, 250]
         .into_iter()
         .map(vault_with_items)
+        .chain(std::iter::once_with(vault_with_bank_cards))
         .collect();
     let mut opened_rounds = 0_u64;
     for round in 0..rounds {

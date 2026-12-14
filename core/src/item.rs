@@ -62,6 +62,15 @@ pub enum ItemKind {
     #[default]
     Login,
     SshKey,
+    BankCard,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
+pub struct BankCard {
+    pub number: String,
+    pub holder: String,
+    pub expiry: String,
+    pub cvv: String,
 }
 
 #[derive(Clone, Default, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
@@ -91,6 +100,7 @@ pub struct Item {
     /// One line in the OpenSSH format. It has the key type, the key in Base64 and an optional
     /// comment.
     pub public_key: String,
+    pub card: BankCard,
     unknown: Vec<UnknownField>,
 }
 
@@ -136,12 +146,17 @@ mod tag {
     pub(super) const KIND: u16 = 12;
     pub(super) const PRIVATE_KEY: u16 = 13;
     pub(super) const PUBLIC_KEY: u16 = 14;
+    pub(super) const CARD_NUMBER: u16 = 15;
+    pub(super) const CARD_HOLDER: u16 = 16;
+    pub(super) const CARD_EXPIRY: u16 = 17;
+    pub(super) const CARD_CVV: u16 = 18;
 
     pub(super) const FIELD_NAME: u16 = 1;
     pub(super) const FIELD_VALUE: u16 = 2;
     pub(super) const FIELD_HIDDEN: u16 = 3;
 
     pub(super) const KIND_SSH_KEY: u8 = 1;
+    pub(super) const KIND_BANK_CARD: u8 = 2;
 }
 
 /// The length of a field head in bytes. The head has the tag (2 bytes) and the length (4 bytes).
@@ -223,6 +238,10 @@ impl Item {
             &self.url,
             &self.notes,
             &self.otp,
+            &self.card.number,
+            &self.card.holder,
+            &self.card.expiry,
+            &self.card.cvv,
         ];
         let tags: usize = self.tags.iter().map(|value| text_size(value)).sum();
         let fields: usize = self
@@ -237,7 +256,7 @@ impl Item {
             .sum();
         let kind = match self.kind {
             ItemKind::Login => 0,
-            ItemKind::SshKey => FIELD_HEAD + 1,
+            ItemKind::SshKey | ItemKind::BankCard => FIELD_HEAD + 1,
         };
         let private_key = if self.private_key.is_empty() {
             0
@@ -272,13 +291,19 @@ impl Item {
         fields.put(tag::FAVORITE, &[u8::from(self.favorite)])?;
         fields.put(tag::CREATED, &self.created.to_le_bytes())?;
         fields.put(tag::MODIFIED, &self.modified.to_le_bytes())?;
-        if self.kind == ItemKind::SshKey {
-            fields.put(tag::KIND, &[tag::KIND_SSH_KEY])?;
+        match self.kind {
+            ItemKind::Login => {}
+            ItemKind::SshKey => fields.put(tag::KIND, &[tag::KIND_SSH_KEY])?,
+            ItemKind::BankCard => fields.put(tag::KIND, &[tag::KIND_BANK_CARD])?,
         }
         if !self.private_key.is_empty() {
             fields.put(tag::PRIVATE_KEY, &self.private_key)?;
         }
         fields.put_text(tag::PUBLIC_KEY, &self.public_key)?;
+        fields.put_text(tag::CARD_NUMBER, &self.card.number)?;
+        fields.put_text(tag::CARD_HOLDER, &self.card.holder)?;
+        fields.put_text(tag::CARD_EXPIRY, &self.card.expiry)?;
+        fields.put_text(tag::CARD_CVV, &self.card.cvv)?;
         for field in &self.unknown {
             fields.put(field.tag, &field.value)?;
         }
@@ -307,6 +332,11 @@ impl Item {
             tag::CREATED => self.created = time(tag, value)?,
             tag::MODIFIED => self.modified = time(tag, value)?,
             tag::KIND if value == [tag::KIND_SSH_KEY] => self.kind = ItemKind::SshKey,
+            tag::KIND if value == [tag::KIND_BANK_CARD] => self.kind = ItemKind::BankCard,
+            tag::CARD_NUMBER => self.card.number = text(tag, value)?,
+            tag::CARD_HOLDER => self.card.holder = text(tag, value)?,
+            tag::CARD_EXPIRY => self.card.expiry = text(tag, value)?,
+            tag::CARD_CVV => self.card.cvv = text(tag, value)?,
             tag::PRIVATE_KEY => self.private_key = value.to_vec(),
             tag::PUBLIC_KEY => self.public_key = text(tag, value)?,
             // An unknown tag stays in the item as an unknown field. A kind of a newer version of
@@ -382,6 +412,7 @@ mod tests {
             modified: 1_764_500_000,
             private_key: Vec::new(),
             public_key: String::new(),
+            card: BankCard::default(),
             unknown: Vec::new(),
         }
     }
@@ -395,9 +426,27 @@ mod tests {
         item
     }
 
+    fn card_sample(cvv: &str) -> Item {
+        let mut item = Item::default();
+        item.kind = ItemKind::BankCard;
+        item.title = "Everyday".into();
+        item.card = BankCard {
+            number: "0012345678901234".into(),
+            holder: "Anna Lake".into(),
+            expiry: "09/29".into(),
+            cvv: cvv.into(),
+        };
+        item
+    }
+
     #[test]
     fn decode_reverses_encode() {
-        for item in [sample(), ssh_key_sample()] {
+        for item in [
+            sample(),
+            ssh_key_sample(),
+            card_sample("001"),
+            card_sample(""),
+        ] {
             let data = item.encode().unwrap();
             assert_eq!(Item::decode(item.id, item.revision, &data).unwrap(), item);
         }
@@ -405,10 +454,35 @@ mod tests {
 
     #[test]
     fn encode_does_not_grow_the_buffer() {
-        for item in [sample(), ssh_key_sample()] {
+        for item in [
+            sample(),
+            ssh_key_sample(),
+            card_sample("0012"),
+            card_sample(""),
+        ] {
             let data = item.encode().unwrap();
             assert_eq!(data.len(), data.capacity());
         }
+    }
+
+    #[test]
+    fn bank_card_survives_an_encrypted_save_and_reopen() {
+        let mut vault =
+            crate::Vault::create("Test", b"test password", crate::KdfParams::TEST).unwrap();
+        let card = card_sample("001");
+        let id = vault.add(card.clone()).unwrap();
+        let file = vault.to_file_bytes().unwrap();
+        assert!(
+            !file
+                .windows(card.card.number.len())
+                .any(|part| part == card.card.number.as_bytes())
+        );
+        assert!(crate::Vault::open(&file, b"wrong password").is_err());
+        let opened = crate::Vault::open(&file, b"test password").unwrap();
+        assert!(opened.report.is_clean());
+        let saved = opened.vault.item(id).unwrap();
+        assert_eq!(saved.kind, ItemKind::BankCard);
+        assert!(saved.card == card.card);
     }
 
     #[test]
