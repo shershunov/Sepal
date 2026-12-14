@@ -22,8 +22,9 @@ static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(0);
 /// An open vault. The data-encryption key stays in memory until the program drops the vault.
 pub struct Vault {
     id: [u8; 16],
-    /// Each `Vault` value of the process has a different number, also when the program opens the
-    /// same file again. A change of the master password applies only to the value that started it.
+    /// A different number for each `Vault` value of the process. The program can open the same
+    /// file twice, and the two values get different numbers. A change of the master password
+    /// applies only to the value that started it.
     instance: u64,
     generation: u64,
     name: String,
@@ -66,8 +67,8 @@ pub struct DamageReport {
     pub restored_shards: usize,
     /// The stripes with more damage than parity. Data in them can be lost.
     pub lost_stripes: usize,
-    /// The frames that the reader could not read or decrypt, and the sync markers without a
-    /// valid frame head.
+    /// The frames that the reader cannot read or decrypt. The count also includes the sync markers
+    /// without a valid frame head.
     pub damaged_frames: usize,
     /// The items in the manifest that the reader did not find.
     pub missing_items: usize,
@@ -127,15 +128,15 @@ pub enum VaultError {
 pub enum RekeyError {
     #[error("the current master password is wrong")]
     WrongPassword,
-    /// The keys are from another `Vault` value, or the key slots changed after the change started.
+    /// The keys are not for this `Vault` value or for its current key slots.
     #[error("the keys are for another open vault or for other key slots")]
     Expired,
     #[error(transparent)]
     Vault(#[from] VaultError),
 }
 
-/// The Argon2 part of a check of the master password. It has no key of the vault, so the caller
-/// can run it on a different thread. `Vault::verify_password` then compares the result with the
+/// The Argon2 part of a master password check. It has no key of the vault, so the caller can run
+/// it on a different thread. `Vault::verify_password` then compares the result with the
 /// data-encryption key.
 pub struct PasswordCheck {
     instance: u64,
@@ -167,13 +168,13 @@ pub struct PasswordKeys {
     keys: Vec<Result<SlotKey, CryptoError>>,
 }
 
-/// The result of Argon2 for one key slot: the key and, for a slot of kind 2, the commitment.
+/// The result of Argon2 for one key slot. For a slot of kind 2, it also has the commitment.
 struct SlotKey {
     key: Key,
     commitment: Option<[u8; COMMITMENT_LEN]>,
 }
 
-/// The key of a new slot of kind 2 and the values that the slot keeps.
+/// The key for a new slot of kind 2. The slot keeps the salt and the commitment.
 struct NewSlotKey {
     salt: [u8; SALT_LEN],
     key: Key,
@@ -194,8 +195,8 @@ fn nfc(password: &[u8]) -> Zeroizing<Vec<u8>> {
     }
 }
 
-/// Runs Argon2 for a key slot. A slot of kind 1 takes the bytes of the password as they are, as
-/// format version 1 did.
+/// Runs Argon2 for a key slot. A slot of kind 1 takes the bytes of the password as they are.
+/// Format version 1 derives its keys from these bytes.
 fn derive_slot_key(password: &[u8], slot: &KeySlot) -> Result<SlotKey, CryptoError> {
     match slot.kind {
         SlotKind::Password => {
@@ -253,8 +254,8 @@ pub struct RekeyKeys {
     kdf: KdfParams,
 }
 
-/// Checks the result of the unlock with the current password of a change. If Argon2 gets no
-/// memory, the error is not a wrong password.
+/// Compares the key that the current password unlocks with the data-encryption key. If Argon2
+/// gets no memory, the error is not a wrong password.
 fn check_current(result: Result<Key, CryptoError>, key: &Key) -> Result<(), RekeyError> {
     match result {
         Ok(found) if *found == **key => Ok(()),
@@ -378,8 +379,8 @@ fn unlock(vault_id: &[u8; 16], slots: &[KeySlot], password: &[u8]) -> Result<Key
     Err(last_error)
 }
 
-/// Returns a slot of kind 2 for `password` in the place of slots of kind 1. The new slot takes the
-/// cost of the first old slot. Returns `None` if the slots need no change.
+/// Returns a slot of kind 2 for `password` to replace the old slots. The new slot takes the cost
+/// of the first old slot. Returns `None` if all slots have kind 2 or if `wrap_key` fails.
 fn upgraded_slots(
     vault_id: &[u8; 16],
     key: &Key,
@@ -393,14 +394,14 @@ fn upgraded_slots(
         return None;
     }
     let kdf = slots.first()?.kdf;
-    // If Argon2 gets no memory, the vault keeps the old slots. They open as before.
+    // If Argon2 gets no memory, the vault keeps the old slots. The same password opens them.
     wrap_key(vault_id, key, password, kdf)
         .ok()
         .map(|slot| vec![slot])
 }
 
-/// `password_keys` has one entry for each slot, in the same order. Returns the data-encryption key
-/// from the first slot that opens with its key.
+/// Returns the data-encryption key from the first slot that opens with its key. `password_keys`
+/// must have one entry for each slot, in the same order.
 fn unlock_with_keys(
     vault_id: &[u8; 16],
     slots: &[KeySlot],
@@ -420,9 +421,9 @@ fn unlock_with_keys(
     Err(last_error)
 }
 
-/// Returns the error for `open` when no key slot gives the data key. `intact` is true if one
-/// header copy has no damage. Without an intact copy, a damaged slot is as probable as a wrong
-/// password.
+/// Returns the error for `open` when no key slot gives the data-encryption key. `intact` is true
+/// if one header copy has no damage. Without an intact copy, a damaged slot is as probable as a
+/// wrong password.
 fn unlock_error(error: CryptoError, intact: bool) -> OpenError {
     match (error, intact) {
         (CryptoError::UnsupportedKdf, _) => OpenError::UnsupportedKdf,
@@ -433,7 +434,6 @@ fn unlock_error(error: CryptoError, intact: bool) -> OpenError {
     }
 }
 
-/// Reads the first header copy and the last header copy of a file.
 fn probe_copies(file: &[u8]) -> (header::Probe, header::Probe) {
     let first = header::probe(file);
     let last = header::last_copy_start(file)
@@ -632,8 +632,7 @@ impl Vault {
         })
     }
 
-    /// Returns the bytes of a new file and increases the generation. The manifest is the first
-    /// frame and the last frame, so a damaged range at one end of the body leaves the other copy.
+    /// Returns the bytes of a new file and increases the generation.
     pub fn to_file_bytes(&mut self) -> Result<Vec<u8>, VaultError> {
         // Only the CRC protects the generation in the header, so a damaged file can give the
         // highest value. The generation then stays at that value.
@@ -641,6 +640,8 @@ impl Vault {
         let manifest = self.manifest();
         let meta = self.meta()?;
         let mut body = Vec::new();
+        // The manifest is the first frame and the last frame. Thus a damaged range at one end of
+        // the body leaves the other copy.
         self.write_frame(
             &mut body,
             Kind::Manifest,
@@ -834,7 +835,7 @@ impl Vault {
         true
     }
 
-    /// Removes the item. Returns false if the vault has no such item.
+    /// Returns false if the vault has no item with this ID.
     pub fn remove(&mut self, id: ItemId) -> bool {
         let count = self.items.len();
         self.items.retain(|item| item.id != id);

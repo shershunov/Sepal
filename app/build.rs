@@ -76,9 +76,9 @@ fn icon_images(icon: &[u8]) -> Vec<(&[u8], &[u8])> {
         .collect()
 }
 
-/// Writes one resource entry. The head has the data size, the head size of 32 bytes, the type and
-/// the name, the memory flags and the language. The type and the name are numbers after 0xffff.
-/// Zeros fill the entry to a 4-byte boundary.
+/// Writes one resource entry. The head has the data size, the head size of 32 bytes, the type
+/// and the name. The head also has the memory flags and the language. The type and the name are
+/// numbers after 0xffff. Zeros fill the entry to a 4-byte boundary.
 fn entry(out: &mut Vec<u8>, kind: u16, name: u16, flags: u16, data: &[u8]) {
     put32(
         out,
@@ -156,9 +156,10 @@ enum Value<'a> {
     Text(&'a str),
 }
 
-/// Returns one block of the version resource: the length, the length of the value, the type,
-/// the key, the value and the child blocks. The value and each child block start on a 4-byte
-/// boundary. The length of a text value is in UTF-16 units, of a binary value in bytes.
+/// Returns one block of the version resource. The block has the length, the length of the
+/// value, the type, the key, the value and the child blocks. The value and each child block
+/// start on a 4-byte boundary. The length of a text value is in UTF-16 units. The length of a
+/// binary value is in bytes.
 fn node(key: &str, value: Value<'_>, children: &[Vec<u8>]) -> Vec<u8> {
     let mut out = vec![0; 6];
     put_text(&mut out, key);

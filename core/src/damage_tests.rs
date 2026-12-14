@@ -161,8 +161,8 @@ fn open_restores_flipped_bits() {
     assert_eq!(opened.vault.items(), items.as_slice());
 }
 
-/// A vault of 8 items has one stripe with as many parity shards as data shards. A flipped byte in
-/// each second unit must not lose an item.
+/// A vault of 8 items has one stripe. That stripe has as many parity shards as data shards. A
+/// flipped byte in each second unit must not lose an item.
 #[test]
 fn open_restores_a_small_vault_with_flipped_bytes_in_many_shards() {
     let (mut file, items) = vault_with_items(8);
@@ -376,7 +376,7 @@ fn save_after_a_repair_gives_a_file_without_damage() {
     assert_eq!(reopened.vault.generation(), 2);
 }
 
-/// Asserts that the file of the vault opens only with `password`.
+/// Asserts that the file of the vault opens with `password` and not with `other`.
 fn assert_password(vault: &mut Vault, password: &[u8], other: &[u8]) {
     let file = vault.to_file_bytes().unwrap();
     assert!(Vault::open(&file, password).is_ok());

@@ -1,12 +1,12 @@
-"""Fail if a tracked file or a release binary contains a private term.
+"""Fail if a repository file or a release binary contains a private term.
 
 Usage:
     python tools/privatecheck.py [--terms FILE] [--binary FILE ...]
 
-The terms file has one regular expression on each line. An empty line and a line that starts
-with "#" do not count. The check ignores the letter case. Without the terms file, the check
-prints a notice and passes. For a binary, the check reads the bytes as 8-bit text and as
-UTF-16LE text.
+The repository files are the files that Git does not ignore. The terms file has one regular
+expression on each line. An empty line and a line that starts with "#" do not count. The check
+ignores the letter case. Without the terms file, the check prints a notice and passes. For a
+binary, the check reads the bytes as 8-bit text and as UTF-16LE text.
 """
 
 import argparse

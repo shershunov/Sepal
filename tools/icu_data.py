@@ -29,7 +29,7 @@ VALUES_END = re.compile(
 
 
 def data_crates():
-    """Return the name and the data folder of each ICU data crate in the lock file."""
+    """Return the data folder of each ICU data crate in the lock file."""
     metadata = subprocess.run(
         ["cargo", "metadata", "--format-version", "1", "--locked"],
         check=True,

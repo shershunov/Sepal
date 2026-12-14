@@ -38,7 +38,8 @@ fn main() -> Result<(), slint::PlatformError> {
     if os::dialog::serve(&args) {
         return Ok(());
     }
-    // A debug build stays open to a debugger. If the call fails, Sepal works without the list.
+    // A debug build stays open to a debugger. If the call fails, Sepal works without the access
+    // list.
     if !cfg!(debug_assertions) {
         let _ = os::process::protect();
     }
@@ -87,9 +88,9 @@ fn main() -> Result<(), slint::PlatformError> {
 /// Opens the demo vault and applies the variables `SEPAL_DEMO_*`. `CAPS`: Caps Lock on.
 /// `SIZE=WIDTHxHEIGHT`: the logical size. `SCHEME=ID`: the color scheme. `SELECT=N`: row N from 0.
 /// `FILE=PATH`: saves the demo vault. `OPEN=PATH` and `UNLOCK=PASSWORD`: open a vault file.
-/// `CREATE=PATH`: creates a vault. `VIEW=NAME`: opens a view. The `match` below lists the views.
+/// `CREATE=PATH`: creates a vault. `VIEW=NAME`: opens a view. The `match` on it lists the views.
 /// `IMPORT=PATH`, `EXPORT=PATH`, `KEEPASS=PASSWORD`: for `import`. `LAYOUT=CODE`: a layout badge.
-/// `QUERY=TEXT`, `RUN=ROW`: for the view `palette`. `SECTION=backups|about`: for the view `settings`.
+/// `QUERY=TEXT`, `RUN=ROW`: for `palette`. `SECTION=backups|about`: for `settings`.
 /// `KEYS=PATH;PATH`, `KEY_FILE=PATH`: for `keys`. `TYPE=TEXT`: types into the field with the focus.
 /// `SAVE_EDIT_AFTER=MS`, `FAVORITE_AFTER=MS`, `LOCK_AFTER=MS`: change the item or lock the vault.
 #[cfg(feature = "demo")]
@@ -176,7 +177,7 @@ fn demo_window(app: &AppWindow) {
             }
         });
     }
-    // A change after the given time, for the check of a file that another program changed.
+    // A change after a delay tests the check for a file that another program changed.
     if let Some(delay) = std::env::var("SEPAL_DEMO_FAVORITE_AFTER")
         .ok()
         .and_then(|ms| ms.parse::<u64>().ok())

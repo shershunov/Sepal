@@ -1,5 +1,3 @@
-//! Items and their encoding as tag-length-value fields.
-
 use std::fmt;
 
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
@@ -90,7 +88,8 @@ pub struct Item {
     pub modified: i64,
     /// The bytes of a private key file. Sepal never changes them, so an export gives the same file.
     pub private_key: Vec<u8>,
-    /// One line in the OpenSSH format: the key type, the key in Base64 and an optional comment.
+    /// One line in the OpenSSH format. It has the key type, the key in Base64 and an optional
+    /// comment.
     pub public_key: String,
     unknown: Vec<UnknownField>,
 }
@@ -145,7 +144,7 @@ mod tag {
     pub(super) const KIND_SSH_KEY: u8 = 1;
 }
 
-/// The length in bytes of the head of a field: the tag (2 bytes) and the length (4 bytes).
+/// The length of a field head in bytes. The head has the tag (2 bytes) and the length (4 bytes).
 const FIELD_HEAD: usize = 6;
 
 /// Writes into a buffer with the final capacity. A buffer that grows leaves copies of the
@@ -310,7 +309,8 @@ impl Item {
             tag::KIND if value == [tag::KIND_SSH_KEY] => self.kind = ItemKind::SshKey,
             tag::PRIVATE_KEY => self.private_key = value.to_vec(),
             tag::PUBLIC_KEY => self.public_key = text(tag, value)?,
-            // A kind of a newer version of Sepal stays in the item as an unknown field.
+            // An unknown tag stays in the item as an unknown field. A kind of a newer version of
+            // Sepal also stays as an unknown field.
             _ => self.unknown.push(UnknownField {
                 tag,
                 value: value.to_vec(),

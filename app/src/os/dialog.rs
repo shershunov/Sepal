@@ -18,7 +18,7 @@ use windows_sys::Win32::UI::HiDpi::{
 
 /// The length of the path buffer in UTF-16 units: the longest path of Windows.
 const PATH_UNITS: usize = 32_768;
-/// The first argument of a copy of Sepal that shows one file dialog for the main process.
+/// The first argument of a copy of Sepal for one file dialog.
 const DIALOG_ARG: &str = "--file-dialog";
 
 #[derive(Clone, Copy, Debug)]
@@ -141,8 +141,9 @@ impl Request {
     }
 }
 
-/// Writes the paths for the main process: one line for each path, with each UTF-16 unit as four
-/// hexadecimal digits. Thus each path of Windows goes through, also one that is not valid UTF-16.
+/// Returns the paths as text for the main process. Each path is one line, with each UTF-16 unit as
+/// four hexadecimal digits. Thus each path of Windows goes through, also one that is not valid
+/// UTF-16.
 fn encode_paths(paths: &[PathBuf]) -> String {
     paths
         .iter()
@@ -258,7 +259,7 @@ fn show(request: &Request) -> Vec<PathBuf> {
     show_in_copy(request).unwrap_or_else(|| run(request))
 }
 
-/// Returns `None` if the copy does not start or gives an output that is not text.
+/// Returns `None` if the copy does not start or if its output is not text.
 #[expect(
     clippy::disallowed_methods,
     reason = "the dialog runs in a copy of the Sepal executable, not in another program"

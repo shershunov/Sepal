@@ -29,14 +29,14 @@ step_ste() {
     echo "notice: the variable STE_LINT gives no checker. The step passes."
     return 0
   fi
-  # The step changes to a temporary folder below, so the path must be absolute.
+  # The step runs the checker in a temporary folder, so the path of the checker must be absolute.
   local checker files sources comments status=0
   checker="$(realpath "$STE_LINT")"
   mapfile -t files < <(git ls-files --cached --others --exclude-standard -- ':(glob)docs/*.md' ':(glob)*.md')
   if ((${#files[@]})); then
     "$PYTHON" -I "$checker" "${files[@]}" || status=1
   fi
-  # One text file with the comments of each source file, with its original line numbers.
+  # Each source file gives one text file with its comments at their original line numbers.
   mapfile -t sources < <(git ls-files --cached --others --exclude-standard -- '*.rs' 'app/ui/*.slint'     '*.toml' 'justfile' 'scripts/*.sh' 'scripts/*.mjs')
   comments="$(mktemp -d)"
   "$PYTHON" -I tools/comment_text.py "$comments" "${sources[@]}"

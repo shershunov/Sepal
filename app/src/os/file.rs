@@ -36,7 +36,7 @@ impl Drop for Local {
 ///
 /// # Safety
 ///
-/// `text` points to UTF-16 units, and one of them is a null.
+/// `text` must point to UTF-16 units, and one of them must be a null.
 pub(super) unsafe fn wide_text(text: *const u16) -> String {
     let mut len = 0;
     // SAFETY: the caller gives a text with a null, so each read is inside the text.
@@ -103,8 +103,9 @@ fn token_sid(token: HANDLE) -> io::Result<String> {
     Ok(unsafe { wide_text(text.0.cast()) })
 }
 
-/// The access list as text: full access for the account `sid`, the system account and the
-/// administrators. The list has the protected flag, so the file inherits no entry from its folder.
+/// Returns the access list as text. It gives full access to the account `sid`, the system account
+/// and the administrators. The list has the protected flag, so the file inherits no entry from its
+/// folder.
 fn access_list(sid: &str) -> String {
     format!("D:P(A;;FA;;;{sid})(A;;FA;;;SY)(A;;FA;;;BA)")
 }
@@ -129,8 +130,9 @@ pub(super) fn descriptor(text: &str) -> io::Result<Local> {
     Ok(Local(descriptor))
 }
 
-/// Creates a new file that only the user, the system account and the administrators can open.
-/// The access list applies from the creation of the file. Fails if a file exists at `path`.
+/// Creates a new file with a private access list. Only the user, the system account and the
+/// administrators can open the file. The list applies from the creation of the file. Fails if a
+/// file exists at `path`.
 fn create_private(path: &Path) -> io::Result<File> {
     let descriptor = descriptor(&access_list(&user_sid()?))?;
     let attributes = SECURITY_ATTRIBUTES {
@@ -159,7 +161,7 @@ fn create_private(path: &Path) -> io::Result<File> {
     Ok(unsafe { File::from_raw_handle(handle) })
 }
 
-/// Returns an error if the disk of the file does not keep access lists, for example a FAT drive.
+/// Returns an error if the disk of the file does not keep access lists. An example is a FAT drive.
 fn check_access_lists(file: &File) -> io::Result<()> {
     let mut flags = 0_u32;
     // SAFETY: the handle belongs to an open file. The buffers for the names are null with the
@@ -188,11 +190,11 @@ fn check_access_lists(file: &File) -> io::Result<()> {
     Ok(())
 }
 
-/// Writes `bytes` to a new file that only the user, the system account and the administrators can
-/// open. An old file at `path` goes away first. Its access list can be wider, and another program
-/// can hold it open. With `need_access_list`, a disk without access lists gets no file. OpenSSH for
-/// Windows refuses a private key file that another account can read. The function then reads the
-/// file and compares it with `bytes`. After a failure, no file stays.
+/// Writes `bytes` to a new file. Only the user, the system account and the administrators can
+/// open the file. An old file at `path` goes away first. Its access list can be wider, and another
+/// program can hold it open. With `need_access_list`, a disk without access lists gets no file.
+/// OpenSSH for Windows refuses a private key file that another account can read. After the write,
+/// the function reads the file and compares it with `bytes`. After a failure, no file stays.
 pub(crate) fn write_private(path: &Path, bytes: &[u8], need_access_list: bool) -> io::Result<()> {
     match fs::remove_file(path) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
@@ -218,7 +220,7 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8], need_access_list: bool) -
         }
     });
     if result.is_err() {
-        // The write already failed. A file that stays is empty or incomplete.
+        // The function fails anyway. A file that stays does not hold a correct copy of `bytes`.
         let _ = fs::remove_file(path);
     }
     result
@@ -310,8 +312,8 @@ mod tests {
         let mut present = 0;
         let mut defaulted = 0;
         let mut acl: *mut ACL = std::ptr::null_mut();
-        // SAFETY: the descriptor is valid until `descriptor` drops. The function writes a pointer
-        // into the descriptor.
+        // SAFETY: the descriptor is valid until `descriptor` drops. The function writes to `acl` a
+        // pointer into the descriptor.
         let found = unsafe {
             GetSecurityDescriptorDacl(
                 descriptor.0,

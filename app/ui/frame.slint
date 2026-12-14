@@ -98,7 +98,6 @@ export component WindowControls inherits HorizontalLayout {
     }
 }
 
-// A double click maximizes or restores the window.
 export component DragArea inherits TouchArea {
     pointer-event(event) => {
         if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
@@ -120,8 +119,7 @@ component ResizeEdge inherits TouchArea {
     }
 }
 
-// The resize areas of a window without the frame of the system: 6 px at each edge and 14 px at
-// each corner.
+// A window without the frame of the system needs its own resize areas.
 export component ResizeFrame inherits Rectangle {
     property <length> edge: 6px;
     property <length> corner: 14px;

@@ -43,8 +43,8 @@ pub(crate) fn watch_suspend(action: fn()) -> Option<SuspendWatch> {
 
 impl Drop for SuspendWatch {
     fn drop(&mut self) {
-        // SAFETY: the handle comes from RegisterSuspendResumeNotification and ends here once. If the
-        // call fails, the registration stays until the process ends.
+        // SAFETY: the handle comes from RegisterSuspendResumeNotification and ends here once. If
+        // the call fails, the registration stays until the process ends.
         unsafe { UnregisterSuspendResumeNotification(self.handle) };
     }
 }

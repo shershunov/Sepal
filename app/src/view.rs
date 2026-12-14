@@ -96,8 +96,9 @@ pub(crate) struct Group {
     pub(crate) ids: Vec<ItemId>,
 }
 
-/// Splits the list into groups: the favorites, then the tags by name, then the items without a
-/// tag. Each item is in one group. An item with two or more tags is in the group of its first tag.
+/// Splits the list into groups. The favorites come first, then the tags by name, then the items
+/// without a tag. Each item is in one group. An item with two or more tags is in the group of its
+/// first tag.
 pub(crate) fn groups(items: &[Item], filter: &Filter, query: &str) -> Vec<Group> {
     let mut groups: Vec<(u8, String, Vec<ItemId>)> = Vec::new();
     for item in shown(items, filter, query) {

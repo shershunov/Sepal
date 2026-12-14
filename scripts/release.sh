@@ -13,10 +13,9 @@ if [[ ! -f .private-terms ]]; then
   exit 1
 fi
 
-# The panic messages hold the paths of the source files: the dependencies, the standard library
-# of the toolchain and the repository. These paths show the user name of the build computer, so
-# the build replaces them with short names. The encoded form of the flags permits a space in a
-# path.
+# Panic messages hold the paths of the source files. These paths show the user name of the build
+# computer, so the build replaces them with short names. The encoded form of the flags permits a
+# space in a path.
 cargo_home="$(cygpath -w "${CARGO_HOME:-$HOME/.cargo}")"
 sysroot="$(cygpath -w "$(rustc --print sysroot)")"
 repository="$(cygpath -w "$PWD")"

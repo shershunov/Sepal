@@ -11,21 +11,21 @@ use windows_sys::Win32::System::Threading::{
 
 use super::file::{descriptor, user_sid};
 
-/// The rights of the user to the process: wait for it, read its name and end it.
+/// The rights of the user to the process. The user can wait for it, read its name and end it.
 const USER_RIGHTS: u32 = SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE;
 
-/// Limits the access of the other programs of the user to this process. Without the list, each
-/// program of the user can read the memory of Sepal, for example in a memory dump. The owner
-/// rights get only the read of the list. Thus a program of the user cannot give itself the rights
-/// again. An administrator with the debug privilege still gets each right.
+/// Limits the access of the other programs of the user to this process. Without the access list,
+/// the other programs of the user can read the memory of Sepal. The owner rights get only the read
+/// of the list. Thus a program of the user cannot give itself the rights again. An administrator
+/// with the debug privilege still gets each right.
 pub(crate) fn protect() -> io::Result<()> {
     let list = format!("D:P(A;;{USER_RIGHTS:#x};;;{})(A;;RC;;;OW)", user_sid()?);
     let descriptor = descriptor(&list)?;
     let mut present = 0;
     let mut defaulted = 0;
     let mut acl: *mut ACL = std::ptr::null_mut();
-    // SAFETY: the descriptor is valid until `descriptor` drops. The function writes a pointer into
-    // the descriptor.
+    // SAFETY: the descriptor is valid until `descriptor` drops. The function writes to `acl` a
+    // pointer into the descriptor.
     let found = unsafe {
         GetSecurityDescriptorDacl(
             descriptor.0,
@@ -107,9 +107,10 @@ mod tests {
         unsafe { wide_text(text.0.cast()) }
     }
 
-    /// The test reads the list: an elevated shell can have the debug privilege, and then each
-    /// call of OpenProcess passes. The other tests read the memory of the process through its
-    /// pseudo handle. Windows does not check the list for that handle.
+    /// The test reads the access list and does not call OpenProcess. An elevated shell can have
+    /// the debug privilege, and then each call of OpenProcess passes. The other tests read the
+    /// memory of the process through its pseudo handle. Windows does not check the list for that
+    /// handle.
     #[test]
     fn the_process_gives_the_user_no_access_to_its_memory() {
         protect().unwrap();

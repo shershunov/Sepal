@@ -5,7 +5,8 @@ use windows_sys::Win32::System::RemoteDesktop::{
 use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 
-/// Seconds since the last keyboard, mouse or touch input in the session, also in other programs.
+/// Returns the seconds since the last keyboard, mouse or touch input in the session. The input
+/// can go to any program.
 pub(crate) fn idle_seconds() -> Option<u64> {
     let mut info = LASTINPUTINFO {
         cbSize: u32::try_from(size_of::<LASTINPUTINFO>()).ok()?,

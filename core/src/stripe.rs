@@ -1,9 +1,9 @@
 //! The writer cuts the logical body into data shards. A stripe holds `data_shards` data shards and
-//! `parity_shards` parity shards. The writer interleaves the shards of all stripes on the disk:
-//! shard 0 of each stripe, then shard 1 of each stripe. A damaged range thus removes few shards
-//! from each stripe. A unit (a shard and its CRC) identifies itself: its CRC covers its stripe and
-//! its shard index. If the file loses bytes or gets more bytes, the units after that place move.
-//! The reader then finds them at any offset with a rolling CRC.
+//! `parity_shards` parity shards. The writer interleaves the stripes on the disk: shard 0 of each
+//! stripe, then shard 1. A damaged range thus removes few shards from each stripe. A unit (a shard
+//! and its CRC) identifies itself: its CRC covers its stripe and its shard index. If the file loses
+//! bytes or gets more bytes, the units after that place move. The reader then finds them at any
+//! offset with a rolling CRC.
 
 use std::collections::HashMap;
 
@@ -17,8 +17,8 @@ pub(crate) const SHARD_SIZE: u32 = 512;
 const MAX_DATA_SHARDS: u32 = 32;
 const MIN_PARITY_SHARDS: u32 = 2;
 const CRC_LEN: usize = 4;
-/// The largest body on the disk that the reader accepts, with the parity shards and the CRC
-/// values: 1 GiB.
+/// The largest body on the disk that the reader accepts: 1 GiB. The length includes the parity
+/// shards and the CRC values.
 const MAX_PHYSICAL_LEN: u64 = 1 << 30;
 /// The reflected polynomial of CRC-32 (IEEE), as zlib uses it.
 const POLY: u32 = 0xedb8_8320;
@@ -139,7 +139,7 @@ fn shard_crc(stripe: usize, shard: usize, payload: &[u8]) -> [u8; CRC_LEN] {
     crc32(&[&stripe, &shard, payload]).to_le_bytes()
 }
 
-/// Returns the body on the disk: the data shards and the parity shards with their CRC-32.
+/// Returns the body on the disk. It has the data shards and the parity shards, each with its CRC.
 pub(crate) fn encode(layout: &Layout, body: &[u8]) -> Result<Vec<u8>, StripeError> {
     layout.validate()?;
     let shard_size = layout.shard_size();
@@ -173,7 +173,7 @@ pub(crate) fn encode(layout: &Layout, body: &[u8]) -> Result<Vec<u8>, StripeErro
     Ok(physical)
 }
 
-/// Returns the payload of the unit at `offset` if it is the unit of this stripe and shard.
+/// Returns the payload at `offset` if the CRC matches the unit of `stripe` and `shard`.
 fn unit_at<'a>(
     layout: &Layout,
     file: &'a [u8],
@@ -251,10 +251,10 @@ fn find_units(
     found
 }
 
-/// Returns the offset of each unit in the file, in the order of the positions of the layout. A
-/// unit is at its place or at a different offset. A change of the file length before a unit moves
-/// the unit. The function accepts a unit outside its place if a neighbour unit of the layout is
-/// next to it. This rule rejects a lone random match of a CRC.
+/// Returns the file offset of each unit, in the order of the layout positions. A unit is at its
+/// place or at a different offset. A change of the file length before a unit moves the unit. The
+/// function accepts a unit outside its place if a neighbour unit of the layout is next to it. This
+/// rule rejects a lone random match of a CRC.
 fn locate(layout: &Layout, file: &[u8], start: usize) -> Vec<Option<usize>> {
     let stripes = layout.stripe_count().max(1);
     let total = layout.shard_count() * stripes;
@@ -349,7 +349,8 @@ pub(crate) fn decode(layout: &Layout, file: &[u8], start: usize) -> Decoded {
     decoded
 }
 
-/// Returns the restored data shards of a stripe, or `None` if too many shards have damage.
+/// Returns the restored data shards of a stripe. Returns `None` if more shards have damage than
+/// the stripe has parity shards.
 fn restore(layout: &Layout, shards: &[Option<&[u8]>]) -> Option<Vec<(usize, Vec<u8>)>> {
     let data_shards = usize::from(layout.data_shards);
     let mut decoder = ReedSolomonDecoder::new(

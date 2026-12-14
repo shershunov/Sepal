@@ -77,8 +77,8 @@ fn need_len(value: &[u8], len: usize) -> Result<(), ImportError> {
     }
 }
 
-/// Reads a text or a value of a KDBX header: a length of 4 bytes and the bytes. Returns the bytes
-/// and the position after them.
+/// Reads a text or a value of a KDBX header. It has a length of 4 bytes and then the bytes.
+/// Returns the bytes and the position after them.
 fn sized(data: &[u8], at: usize) -> Option<(&[u8], usize)> {
     let len = usize::try_from(u32::from_le_bytes(bytes_at::<4>(data, at)?)).ok()?;
     let start = at.checked_add(4)?;
@@ -235,7 +235,7 @@ fn cell(record: &csv::StringRecord, column: Option<usize>) -> String {
 }
 
 /// The text of a cell without a change. A password and the value of an extra field can start or
-/// end with a space, and the import keeps these spaces.
+/// end with a space. The import keeps these spaces.
 fn raw_cell(record: &csv::StringRecord, column: Option<usize>) -> String {
     column
         .and_then(|column| record.get(column))
@@ -253,8 +253,8 @@ fn group_tag(group: &str) -> Option<String> {
 }
 
 /// Reads the custom fields of Bitwarden: one field on each line, as `name: value`. A line that
-/// starts with a space or a tab continues the value of the field above it, as the Sepal export
-/// writes it. CSV has no flag for a hidden field, so each imported field is hidden.
+/// starts with a space or a tab continues the value of the previous field. The Sepal export writes
+/// such lines. CSV has no flag for a hidden field, so each imported field is hidden.
 fn custom_fields(text: &str) -> Vec<CustomField> {
     let mut fields: Vec<CustomField> = Vec::new();
     for line in text.lines() {
@@ -458,8 +458,8 @@ pub(crate) fn parse_keepass(data: &[u8], password: &str) -> Result<Vec<Item>, Im
     Ok(items)
 }
 
-/// Returns true if the vault has an item with the same kind, title, user name, password and
-/// website.
+/// Returns true if `known` has a matching item. A matching item has the same kind, title, user
+/// name, password and website.
 pub(crate) fn is_known(item: &Item, known: &[Item]) -> bool {
     known.iter().any(|other| {
         other.kind == item.kind
@@ -471,7 +471,7 @@ pub(crate) fn is_known(item: &Item, known: &[Item]) -> bool {
 }
 
 /// Returns the items as a CSV file. The file holds the passwords as plain text. An SSH key item
-/// stays out: a CSV file has no column for a key file, and the private key has its own export.
+/// stays out. A CSV file has no column for a key file, and the private key has its own export.
 pub(crate) fn export(items: &[Item]) -> Result<Zeroizing<Vec<u8>>, csv::Error> {
     let mut writer = csv::Writer::from_writer(Vec::new());
     writer.write_record([
@@ -645,7 +645,7 @@ mod tests {
         out
     }
 
-    /// A variant dictionary of KDBX 4 with entries of a type, a key and a value.
+    /// A variant dictionary of KDBX 4. Each entry has a type, a key and a value.
     fn dictionary(entries: &[(u8, &str, Vec<u8>)]) -> Vec<u8> {
         let mut out = 0x0100_u16.to_le_bytes().to_vec();
         for (kind, key, value) in entries {

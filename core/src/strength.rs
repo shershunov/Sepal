@@ -13,8 +13,8 @@ const FAIR_FROM: f64 = 12.0;
 const GOOD_FROM: f64 = 14.0;
 const STRONG_FROM: f64 = 16.0;
 
-/// The estimate reads this number of characters. Each further character adds one digit to the
-/// number of guesses.
+/// The estimate reads at most this number of characters. Each further character adds one digit to
+/// the number of guesses.
 const MAX_CHARS: usize = 64;
 const MIN_WORD: usize = 3;
 const MIN_KEY_RUN: usize = 4;
@@ -23,11 +23,11 @@ const KEY_COUNT: f64 = 47.0;
 const REFERENCE_YEAR: u32 = 2026;
 /// An attacker tries at least this number of years around the reference year.
 const MIN_YEAR_SPACE: u32 = 20;
-/// The smallest number of guesses for a part that is not the whole password, as a decimal
-/// logarithm.
+/// The lower limit of the guesses for a part, as a decimal logarithm. The limit applies to a part
+/// of 2 or more characters that is not the whole password.
 const MIN_PART_LOG10: f64 = 1.7;
-/// Each part after the first adds at least 10^4 guesses. The attacker also tries the patterns in
-/// other orders and combinations.
+/// With `count` parts, the estimate adds `10^(4 * (count - 1))` guesses. The attacker also tries
+/// the patterns in other orders and combinations.
 const PART_STEP_LOG10: f64 = 4.0;
 
 const SEPARATORS: [char; 5] = ['/', '.', '-', '_', ' '];
@@ -55,7 +55,7 @@ const L33T: [(char, char); 18] = [
     ('2', 'z'),
 ];
 
-/// The rows and the columns of a US keyboard without Shift.
+/// The rows and the columns of the American keyboard layout without Shift.
 const KEY_LINES: [&str; 14] = [
     "`1234567890-=",
     "qwertyuiop[]\\",
@@ -73,7 +73,8 @@ const KEY_LINES: [&str; 14] = [
     "0p;/",
 ];
 
-/// A character that needs Shift on a US keyboard, and the character of the same key.
+/// A character that needs Shift, and the character of the same key. The pairs are for the
+/// American layout.
 const SHIFTED: [(char, char); 21] = [
     ('~', '`'),
     ('!', '1'),
@@ -98,7 +99,7 @@ const SHIFTED: [(char, char); 21] = [
     ('?', '/'),
 ];
 
-/// The strength of a password against an attacker who has a copy of the vault file.
+/// The strength of a password against an attacker with a copy of the vault file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
     Weak,
@@ -110,7 +111,8 @@ pub enum Level {
 /// The pattern of the longest guessable part of a password.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Weakness {
-    /// The whole password is in the list of common passwords.
+    /// The whole password is in the list of common passwords. The estimate also finds it in another
+    /// letter case, reversed or with l33t characters.
     CommonPassword,
     /// A part is a common password, a common word or a name.
     CommonWord,
@@ -192,8 +194,9 @@ fn common() -> &'static CommonList {
     })
 }
 
-/// `context` holds texts that an attacker knows, for example the vault name. An attacker who knows
-/// more patterns can need fewer guesses.
+/// Estimates the number of guesses that an attacker needs for `password`. `context` holds texts
+/// that an attacker knows, for example the vault name. An attacker who knows more patterns can need
+/// fewer guesses.
 pub fn estimate(password: &str, context: &[&str]) -> Estimate {
     let chars: Zeroizing<Vec<char>> = Zeroizing::new(password.chars().take(MAX_CHARS).collect());
     if chars.is_empty() {
@@ -325,7 +328,7 @@ fn unleet(c: char, one: char) -> Option<char> {
 }
 
 /// The number of different substitutions in the word. The variant for `l` differs from the variant
-/// for `i` only for `1` and `|`. So it counts only if the word has one of them.
+/// for `i` only for `1` and `|`. Thus the variant for `l` counts only if the word has one of them.
 fn l33t_kinds(word: &[char], one: char) -> i32 {
     if one == 'l' && !word.iter().any(|c| *c == '1' || *c == '|') {
         return 0;
@@ -375,7 +378,7 @@ fn step(first: char, second: char) -> i64 {
     i64::from(u32::from(second)) - i64::from(u32::from(first))
 }
 
-/// Finds runs of letters or digits with the same step of 1 or 2, for example `abc` or `8642`.
+/// Finds runs of letters or digits with the same step of 1 or 2. Examples are `abc` and `8642`.
 fn sequence_parts(lower: &[char], parts: &mut Vec<Part>) {
     let mut start = 0;
     while let (Some(&first), Some(&second)) = (lower.get(start), lower.get(start + 1)) {
@@ -451,7 +454,8 @@ fn unshift(c: char) -> char {
         .map_or_else(|| c.to_ascii_lowercase(), |(_, plain)| *plain)
 }
 
-/// Finds runs of at least `MIN_KEY_RUN` neighbor keys in one row or column, in one direction.
+/// Finds runs of at least `MIN_KEY_RUN` neighbor keys in one row or column. A run goes in one
+/// direction.
 fn keyboard_parts(chars: &[char], parts: &mut Vec<Part>) {
     let keys: Zeroizing<Vec<char>> = Zeroizing::new(chars.iter().map(|c| unshift(*c)).collect());
     for line in KEY_LINES {
@@ -532,7 +536,8 @@ fn in_range(digits: &[char], range: std::ops::RangeInclusive<u32>) -> bool {
     (1..=2).contains(&digits.len()) && number(digits).is_some_and(|value| range.contains(&value))
 }
 
-/// The guesses for the year of a date: 4 digits give the range of years, 2 digits give 100.
+/// Returns the guesses for the year of a date. A year of 4 digits gives `year_space`. A year of
+/// 2 digits gives 100.
 fn date_year_space(digits: &[char]) -> Option<f64> {
     match digits.len() {
         2 => number(digits).map(|_| 100.0),
@@ -541,7 +546,7 @@ fn date_year_space(digits: &[char]) -> Option<f64> {
     }
 }
 
-/// Returns the guesses for a year or a date, or `None` if the characters are not one.
+/// Returns the guesses for a year or a date. Returns `None` if `part` is not a year or a date.
 fn date_guesses(part: &[char]) -> Option<f64> {
     if let Some(year) = full_year(part) {
         return Some(year_space(year));
@@ -614,8 +619,8 @@ fn class_of(c: char) -> u8 {
     }
 }
 
-/// The number of characters in the classes: lowercase, uppercase, digits, ASCII symbols, other
-/// letters and other characters.
+/// Returns the number of characters in the selected classes. The classes are lowercase,
+/// uppercase, digits, ASCII symbols, other letters and other characters.
 fn cardinality(classes: u8) -> f64 {
     [(1, 26), (2, 26), (4, 10), (8, 33), (16, 66), (32, 100)]
         .iter()

@@ -65,7 +65,6 @@ fn entry(action: Action, label: impl Into<String>, icon: &'static str, key: &'st
     }
 }
 
-/// Item actions need a selected item.
 fn actions(items: &[Item], selected: Option<&Item>) -> Vec<Entry> {
     let mut actions = vec![entry(Action::NewItem, text::NEW_ITEM, "plus", "Ctrl+N")];
     if let Some(item) = selected {

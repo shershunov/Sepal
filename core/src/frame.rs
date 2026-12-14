@@ -1,5 +1,5 @@
-//! A frame starts with a sync marker, the kind, the payload length and a CRC-32 of these fields.
-//! After a damaged range, the reader finds the next frame by its sync marker.
+//! A frame head has a sync marker, the kind, the payload length and a CRC-32. The CRC covers the
+//! kind and the length. After a damaged range, the reader finds the next frame by its sync marker.
 
 use crate::codec::{Reader, crc32, put_u8, put_u32};
 

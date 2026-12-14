@@ -1,6 +1,6 @@
-//! The file starts with the first header copy. The last copy and a footer of 16 bytes end the file.
-//! The footer gives the length of the last copy. The fixed fields and each key slot have their own
-//! CRC-32, so the reader can join the good parts of two damaged copies.
+//! The file starts with the first header copy. The last copy and the footer end the file. The
+//! footer gives the length of the last copy. The fixed fields and each key slot have their own
+//! CRC-32. Thus the reader can join the good parts of two damaged copies.
 
 use crate::codec::{Reader, crc32, put_u8, put_u16, put_u32, put_u64};
 use crate::crypto::{KEY_LEN, KdfParams, NONCE_LEN, SALT_LEN, TAG_LEN};
@@ -22,14 +22,15 @@ const START_LEN: usize = 8 + 2 + 2;
 const FIXED_LEN: usize = 16 + 8 + 8 + 4 + 2 + 2 + 4 + 1 + CRC_LEN;
 const SLOT_LEN: usize = 1 + 12 + SALT_LEN + NONCE_LEN + KEY_LEN + TAG_LEN + CRC_LEN;
 
-/// The kind of a key slot. The two kinds have the same layout.
+/// The two kinds of key slot have the same layout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SlotKind {
     /// The master password. The slot holds the random nonce of the encryption. Format version 1
     /// has only this kind.
     Password = 1,
     /// The master password with a key commitment. The slot holds the commitment in the place of
-    /// the nonce, and the nonce is zero. The password goes into Argon2 in its NFC form.
+    /// the nonce. The nonce of the encryption is zero. The password goes into Argon2 in its NFC
+    /// form.
     CommittedPassword = 2,
 }
 
@@ -92,7 +93,7 @@ impl KeySlot {
         put_u32(out, crc);
     }
 
-    /// Reads a slot. Returns `None` for a slot with a wrong CRC or an unknown kind.
+    /// Returns `None` for a slot with a wrong CRC or an unknown kind.
     fn decode(data: &[u8]) -> Option<Self> {
         let (fields, crc) = data.split_at_checked(SLOT_LEN - CRC_LEN)?;
         if crc != crc32(&[fields]).to_le_bytes() {
@@ -121,7 +122,7 @@ pub(crate) struct Header {
     pub(crate) slots: Vec<KeySlot>,
 }
 
-/// Fields that agree with their CRC.
+/// The fixed fields of a header copy, with a valid CRC.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Fixed {
     pub(crate) vault_id: [u8; 16],
@@ -134,11 +135,12 @@ pub(crate) struct Fixed {
 #[derive(Debug, Default)]
 pub(crate) struct Probe {
     pub(crate) magic: bool,
-    /// The magic, the length and the CRC of the whole copy agree with the format.
+    /// The copy has no damage. Its magic, its length, its fixed fields and the CRC of the whole
+    /// copy are valid.
     pub(crate) intact: bool,
     pub(crate) version: u16,
     pub(crate) fixed: Option<Fixed>,
-    /// The slots with a valid CRC.
+    /// The slots with a valid CRC and a known kind.
     pub(crate) slots: Vec<KeySlot>,
 }
 

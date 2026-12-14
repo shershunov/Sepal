@@ -3,8 +3,8 @@
 Usage: python -I tools/comment_text.py OUT_DIR FILE...
 
 Each output file has the path of its source file plus ".md". A line of a comment keeps its text
-and its line number. Each other line is empty, so a block of comments is one paragraph, and the
-checker gives the line numbers of the source file. Code examples in comments stay out.
+and its line number. Each other line is empty, so a block of comments is one paragraph. The
+checker then gives the line numbers of the source file. Code examples in comments stay out.
 """
 import pathlib
 import re

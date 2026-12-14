@@ -21,7 +21,6 @@ export component AppWindow inherits Window {
     default-font-family: Theme.ui-font;
     default-font-size: Theme.text-base;
 
-    // Below 860 px the sidebar hides. Below 640 px the details replace the list.
     changed width => {
         Theme.narrow = self.width < 860px;
         Theme.compact = self.width < 640px;
@@ -59,7 +58,7 @@ export component AppWindow inherits Window {
     }
 
     // A dialog, the palette and the item form take the focus. When they close, the focused element
-    // goes away, and Slint gives no key events to the window until a new element gets the focus.
+    // goes away. Slint then gives no key events to the window until a new element gets the focus.
     property <bool> dialog-open: Session.palette-open || Session.editing || Session.keepass-open || Session.confirm-delete || Session.confirm-export || Session.confirm-restore >= 0 || Session.generator-open;
     property <bool> settings-open: Session.settings-open;
     changed dialog-open => {
@@ -258,7 +257,7 @@ export component AppWindow inherits Window {
         }
     }
 
-    // The last child: the tooltip lies above the views, the dialogs and the toast.
+    // The layer is the last child, so the tooltip lies above the views, the dialogs and the toast.
     TooltipLayer {
         x: 0;
         y: 0;

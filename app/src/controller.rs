@@ -171,7 +171,7 @@ struct State {
     /// wrote the file.
     stamp: Option<store::Stamp>,
     palette: Vec<palette::Entry>,
-    /// In the order of the backup list: the UI refers to a backup by its index.
+    /// The backups in the order of the backup list. The UI refers to a backup by its index.
     backups: Vec<store::Backup>,
     /// The KeePass file that waits for its master password.
     keepass: Option<Vec<u8>>,
@@ -222,8 +222,8 @@ enum Save {
         outside: bool,
     },
     Failed,
-    /// The file has other key slots, for example after a change of the master password in another
-    /// window. The file stays as it is.
+    /// The file has other key slots. An example is a new master password from another window. The
+    /// file stays as it is.
     OtherKeys,
 }
 
@@ -327,8 +327,8 @@ fn report_note(report: &DamageReport, has_backups: bool) -> Option<(String, bool
     Some((note, true))
 }
 
-/// Returns the default path of a new vault: the first free name in the Documents folder of the
-/// user. Returns an empty text if that folder does not exist or has no free name.
+/// Returns the default path of a new vault. It is the first free name in the Documents folder of
+/// the user. Returns an empty text if that folder does not exist or has no free name.
 fn default_vault_path() -> String {
     std::env::var_os("USERPROFILE")
         .map(|profile| PathBuf::from(profile).join("Documents"))
@@ -337,7 +337,8 @@ fn default_vault_path() -> String {
         .map_or_else(String::new, |path| path.display().to_string())
 }
 
-/// The first of the names "Vault.sepal", "Vault 2.sepal" and so on that no file in `folder` has.
+/// Returns the first free name in `folder`: "Vault.sepal", then "Vault 2.sepal" up to
+/// "Vault 99.sepal".
 fn free_vault_path(folder: &Path) -> Option<PathBuf> {
     let default = Path::new(text::DEFAULT_FILE);
     let stem = default.file_stem()?.to_str()?;
@@ -399,20 +400,21 @@ fn export_message(items: usize, keys: usize) -> String {
     }
 }
 
-/// The key files of one import, and the names of the files that need a note.
+/// The items of one key import, and the files that need a note.
 #[derive(Default)]
 struct KeyBatch {
     items: Vec<Item>,
     /// Sepal cannot read these private key files. It keeps them as they are.
     unchecked: Vec<String>,
-    /// The public key file next to each of these files is for a different private key.
+    /// Each of these files has a public key file for a different private key.
     mismatched: Vec<String>,
     /// Sepal could not open these files, or they are larger than the limit.
     failed: Vec<String>,
 }
 
 impl KeyBatch {
-    /// The note for the files that did not give a checked key, or `None` without such files.
+    /// Returns the note for the files that did not give a checked key. Returns `None` without
+    /// such files.
     fn note(&self) -> Option<String> {
         let groups = [
             (&self.mismatched, text::KEYS_MISMATCHED),
@@ -479,7 +481,8 @@ fn read_keys(paths: &[PathBuf]) -> KeyBatch {
     batch
 }
 
-/// The text of the private key row in the details: the key type and what the file is.
+/// Returns the text of the private key row in the details. It names the key type, the file format
+/// and if the file has a passphrase.
 fn key_file_text(item: &Item) -> String {
     let file = ssh::inspect(&item.private_key);
     let Some((format, encrypted)) = file.and_then(|file| Some((file.format, file.encrypted?)))
@@ -606,7 +609,8 @@ impl Controller {
         self.state.borrow_mut().toast_until = Some(std::time::Instant::now() + TOAST_TIME);
     }
 
-    /// Shows a warning in the note of the vault view: something failed, and no data is lost.
+    /// Shows a warning in the note of the vault view. A warning is for a failure without a loss of
+    /// data.
     fn show_warning(&self, message: &str) {
         if let Some(app) = self.app() {
             let session = app.global::<Session>();
@@ -1005,9 +1009,10 @@ impl Controller {
         self.refresh_all();
     }
 
-    /// If another program wrote the file after the last read or save of Sepal, the save still runs.
-    /// The backup folder then keeps the version of that program. A file with other key slots is an
-    /// exception: a save over it puts back the old master password.
+    /// Writes the vault to its file and shows no message. If another program wrote the file after
+    /// the last read or save of Sepal, the save still runs. The backup folder then keeps the
+    /// version of that program. A file with other key slots is an exception: a save over it puts
+    /// back the old master password.
     fn write_vault(&self) -> Save {
         let mut state = self.state.borrow_mut();
         let known = state.stamp;
@@ -1078,7 +1083,7 @@ impl Controller {
 
     fn lock(&self) {
         // A change that is only in memory gets one more save attempt. If it fails, the lock still
-        // occurs: an unlocked vault is a larger risk than the loss of the last change.
+        // occurs. An unlocked vault is a larger risk than the loss of the last change.
         let pending = self.state.borrow().save_retry.is_some();
         let note = if pending {
             match self.write_vault() {
@@ -1329,8 +1334,8 @@ impl Controller {
         self.refresh_code_rows(Some(id));
     }
 
-    /// Writes the rows of the list with a shown code again, or only the row of `only`. The other
-    /// rows keep their instances, so the list does not move.
+    /// Updates the rows that show a code. With `only`, the function updates only the row of that
+    /// item. The other rows keep their instances, so the list does not move.
     fn refresh_code_rows(&self, only: Option<ItemId>) {
         let state = self.state.borrow();
         let Some(vault) = state.vault.as_ref() else {
@@ -1544,7 +1549,8 @@ impl Controller {
         split_selection(value, anchor, cursor).is_some_and(|(selected, _)| self.copy_text(selected))
     }
 
-    /// Returns the field text without the selection, or `None` if the copy failed.
+    /// Returns the field text without the selection. Returns `None` without a selection or if the
+    /// copy fails.
     fn cut_selection(&self, value: &str, anchor: i32, cursor: i32) -> Option<String> {
         let (selected, rest) = split_selection(value, anchor, cursor)?;
         self.copy_text(selected).then_some(rest)
@@ -2133,8 +2139,8 @@ impl Controller {
         });
     }
 
-    /// Adds the SSH key items of the batch. A key that the vault has stays out: the vault holds
-    /// an SSH key item with the same private key file.
+    /// Adds the SSH key items of the batch. A key stays out if an SSH key item of the vault has the
+    /// same private key file.
     fn finish_key_import(&self, batch: KeyBatch) {
         let note = batch.note();
         let (added, known, first) = {
@@ -2179,7 +2185,7 @@ impl Controller {
         }
     }
 
-    /// Shows a file dialog and writes the private key of the selected item to the selected file.
+    /// Writes the private key of the selected item to a file that the user selects.
     fn export_key(&self) {
         let Some(app) = self.app() else { return };
         let target = {
@@ -2888,14 +2894,12 @@ fn connect_window(app: &AppWindow) {
             turn_off_input_method(&weak);
         }
     });
-    // After each resize, the handler reads the maximized state. Windows also maximizes and restores
-    // the window by a snap to a screen edge and by Win+Up and Win+Down. On a layout without Latin
-    // letters, the handler sends the Latin letter of a key with Ctrl. Thus the shortcuts and the
-    // copy and paste of the text fields work on each layout.
     let weak = app.as_weak();
     let modifiers = std::cell::Cell::new(ModifiersState::empty());
     app.window().on_winit_window_event(move |window, event| {
         match event {
+            // Windows can also maximize and restore the window, by a snap to a screen edge or by
+            // Win+Up and Win+Down. Thus the handler reads the maximized state after each resize.
             WinitEvent::Resized(_) => {
                 if let Some(app) = weak.upgrade() {
                     let maximized = app.window().is_maximized();
@@ -2912,6 +2916,9 @@ fn connect_window(app: &AppWindow) {
                 Timer::single_shot(Duration::ZERO, move || turn_off_input_method(&weak));
             }
             WinitEvent::ModifiersChanged(changed) => modifiers.set(changed.state()),
+            // On a layout without Latin letters, the handler sends the Latin letter of a key with
+            // Ctrl. Thus the shortcuts and the copy and paste of the text fields work on each
+            // layout.
             WinitEvent::KeyboardInput {
                 event,
                 is_synthetic: false,
@@ -3033,7 +3040,8 @@ pub(crate) fn demo_open(path: PathBuf, password: Option<&str>) {
     });
 }
 
-/// A sample item of the demo: title, user name, website, one-time code, tags, favorite and notes.
+/// A sample item of the demo. The tuple holds the title, user name, website, one-time code, tags,
+/// favorite flag and notes.
 #[cfg(feature = "demo")]
 type Sample = (
     &'static str,
@@ -3169,9 +3177,9 @@ j2k3l-4m5n6",
     });
 }
 
-/// Locks the vault before Windows suspends or hibernates the computer. Windows calls this function
-/// on a thread of its own and waits for it. The lock runs on the thread of the window. Thus the
-/// vault key does not go to the hibernation file.
+/// Locks the vault before Windows suspends or hibernates the computer. Thus the vault key does not
+/// go to the hibernation file. Windows calls this function on a thread of its own and waits for it.
+/// The lock runs on the thread of the window.
 pub(crate) fn lock_before_suspend() {
     let (done, finished) = std::sync::mpsc::channel();
     let posted = slint::invoke_from_event_loop(move || {
@@ -3186,7 +3194,7 @@ pub(crate) fn lock_before_suspend() {
     }
 }
 
-/// Clears the secrets and saves the settings. `main` calls it after the event loop ends.
+/// Clears the secrets and saves the settings. Call it after the event loop ends.
 pub(crate) fn shutdown() {
     with(Controller::shutdown);
     CONTROLLER.with_borrow_mut(|slot| *slot = None);
@@ -3358,7 +3366,8 @@ mod tests {
         CONTROLLER.with_borrow(Clone::clone).unwrap()
     }
 
-    /// Runs the timers and the change handlers of Slint, as the event loop does before a frame.
+    /// Runs the timers and the change handlers of Slint. The event loop does the same before a
+    /// frame.
     fn turn() {
         slint::platform::update_timers_and_animations();
     }

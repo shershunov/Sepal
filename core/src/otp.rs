@@ -85,9 +85,8 @@ impl Otp {
         }
         let totp = builder.build_noncompliant();
         // The function `build_noncompliant` accepts a period of zero and more than 9 digits.
-        // With these values, the library stops the program when it makes a code. Sepal
-        // accepts a period of 1 second or more and 6 to 8 digits. A URI can also give no
-        // secret or an empty secret. Sepal rejects it, as it rejects an empty Base32 secret.
+        // With these values, the library stops the program when it makes a code. A URI without
+        // a secret or with an empty secret fails, as an empty Base32 secret fails.
         if totp.step() == 0
             || !(6..=8).contains(&totp.digits())
             || totp.secret().as_bytes().is_empty()

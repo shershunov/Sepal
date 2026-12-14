@@ -281,7 +281,7 @@ component ItemRowView inherits Rectangle {
     accessible-action-default => {
         root.clicked();
     }
-    // The content is inside the touch area, so the row keeps its hover state while the pointer
+    // The content is inside the touch area. Thus the row keeps its hover state while the pointer
     // is on a button of the row.
     area := TouchArea {
         mouse-cursor: pointer;

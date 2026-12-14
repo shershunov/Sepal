@@ -22,7 +22,7 @@ pub(crate) fn caps_lock_on() -> bool {
 pub(crate) struct LayoutLanguage {
     /// Three capital letters, for example `ENG`.
     pub(crate) code: String,
-    /// For example `English (United States)`.
+    /// The English name of the locale, for example `English (United States)`.
     pub(crate) name: String,
 }
 
@@ -69,7 +69,7 @@ fn language_info(language: u32) -> Option<LayoutLanguage> {
     Some(LayoutLanguage { code, name })
 }
 
-/// `locale` holds a name that ends with a null.
+/// `locale` must hold a name that ends with a null.
 fn locale_value(locale: &[u16], kind: u32) -> Option<String> {
     let mut value = [0_u16; LOCALE_VALUE_UNITS];
     let units = i32::try_from(value.len()).ok()?;

@@ -42,9 +42,9 @@ export component KeyFocus inherits FocusScope {
     }
 }
 
-// An icon of the view box 24 x 24 with a stroke. The Path element is larger than the icon by the
-// stroke width and starts half a stroke outside it. Slint clips a stroke at the bounds of the
-// Path, so a line at the edge of the view box keeps its full width.
+// An icon of the view box 24 x 24 with a stroke. Slint clips a stroke at the bounds of the Path.
+// Thus the Path element is larger than the icon by the stroke width and starts half a stroke
+// outside it. A line at the edge of the view box then keeps its full width.
 export component Icon inherits Rectangle {
     in property <string> d;
     // The stroke width in units of the view box.
@@ -109,8 +109,8 @@ export global Tip {
     in-out property <int> serial;
 }
 
-// The layer of the tooltip: the last child of the window. The tooltip shows below its button,
-// or above it near the bottom of the window. At the sides it stays 8 px inside the window.
+// The layer of the tooltip. It must be the last child of the window. The tooltip shows below its
+// button, or above it near the bottom of the window. At the sides it stays 8 px inside the window.
 export component TooltipLayer inherits Rectangle {
     property <int> serial: Tip.serial;
     property <int> ticks;
@@ -176,9 +176,9 @@ export global WidgetText {
     out property <string> clear: "Clear";
 }
 
-// The tooltip of a control. Put it in the control with the hover state of the control: it takes
-// the place and the size of its parent. `hide` removes the tooltip, for example at a click that
-// removes the control from the view.
+// The tooltip of a control. Put it in the control, and give it the hover state of the control.
+// It takes the place and the size of its parent. `hide` removes the tooltip, for example at a
+// click that removes the control from the view.
 export component TipAnchor inherits Rectangle {
     in property <string> text;
     in property <bool> hovered;
@@ -334,7 +334,7 @@ export component Field inherits Rectangle {
     in property <length> end-space;
     callback edited(string);
     callback accepted();
-    // Each key that reaches the field.
+    // Runs at each key that reaches the field.
     callback typed();
     out property <bool> has-focus: input.has-focus;
     public function focus-input() {
@@ -489,7 +489,7 @@ export component SearchField inherits Rectangle {
     callback escape();
     // The arrow keys move the selection of the list below the field.
     callback step(int);
-    // Ctrl+C without a selection of text.
+    // Runs at Ctrl+C without a selection of text.
     callback copy-empty();
     public function focus-input() {
         input.focus();
@@ -825,7 +825,7 @@ export component FormRow inherits VerticalLayout {
     }
 }
 
-// The content sets `content-height`.
+// The caller must set `content-height` to the height of the content.
 export component Scroll inherits Rectangle {
     in property <length> content-height;
     out property <length> viewport-y: flick.content-y;

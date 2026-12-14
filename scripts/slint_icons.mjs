@@ -1,9 +1,9 @@
 // Writes the icons of the UI into app/ui/icons.slint as SVG path data.
 //
-// The icons come from the package lucide-react (ISC license). Each element of an icon becomes a part
-// of one path in the view box of 24 x 24. Slint draws each path with the stroke of the icon.
+// The icons come from the package lucide-react (ISC license). Each element of an icon becomes a
+// part of one path in the view box of 24 x 24. Slint draws each path with the stroke of the icon.
 //
-// Usage: node scripts/slint_icons.mjs DIRECTORY_OF_THE_LUCIDE_ICONS OUTPUT_FILE
+// Usage: `node scripts/slint_icons.mjs DIRECTORY_OF_THE_LUCIDE_ICONS OUTPUT_FILE`.
 
 import {readFileSync, writeFileSync} from 'node:fs'
 import {pathToFileURL} from 'node:url'
@@ -65,8 +65,8 @@ function toPath([tag, a]) {
     }
 }
 
-// A path element can start with a relative move. In a joined path, the move must be absolute, and the
-// coordinate pairs after it stay relative lines.
+// A path element can start with a relative move. In a joined path, the move must be absolute,
+// and the coordinate pairs after it stay relative lines.
 function absoluteStart(part) {
     const trimmed = part.trim()
     if (!trimmed.startsWith('m')) {

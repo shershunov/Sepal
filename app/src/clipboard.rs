@@ -5,7 +5,7 @@ use zeroize::Zeroizing;
 
 #[derive(Default)]
 pub(crate) struct Clipboard {
-    /// Kept so that `clear` removes only the value that Sepal copied.
+    /// The value that Sepal copied, and the time of the copy. `clear` removes only this value.
     copied: Option<(Zeroizing<String>, Instant)>,
 }
 

@@ -237,7 +237,7 @@ mod tests {
         }
 
         unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-            // SAFETY: the block has `layout.size()` bytes until the call to `System` below.
+            // SAFETY: the block has `layout.size()` bytes until `System.dealloc` frees it.
             let bytes = unsafe { std::slice::from_raw_parts(ptr, layout.size()) };
             self.freed_zeros
                 .set(Some(bytes.iter().all(|byte| *byte == 0)));

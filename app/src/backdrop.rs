@@ -102,7 +102,8 @@ fn smoothstep(low: f32, high: f32, value: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// A value from 0 to 1 that looks random and stays the same for each dot.
+/// Returns a value in the range `0.0..1.0` for a dot. The values look random. A dot always gets
+/// the same value.
 fn noise(column: u32, row: u32) -> f64 {
     let value =
         (f64::from(column) * 127.1 + f64::from(row) * 311.7 + 11.0 * 74.7).sin() * 43_758.545_3;

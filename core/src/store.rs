@@ -8,8 +8,8 @@ use crate::crypto;
 const MAX_FILE_LEN: u64 = 1 << 30;
 /// The number of the newest backups that the backup folder always keeps.
 const KEEP_RECENT: usize = 5;
-/// The backup folder also keeps the newest backup of a day. This rule applies to this number of
-/// the most recent days that have a backup.
+/// The backup folder also keeps the newest backup of each day. This rule covers the `KEEP_DAYS`
+/// most recent days with a backup.
 const KEEP_DAYS: usize = 7;
 const BACKUP_EXTENSION: &str = "sepal";
 /// The length of the date part of a backup name: `2026-11-30`.
@@ -103,8 +103,8 @@ pub fn save(path: &Path, bytes: &[u8], replace: Replace) -> io::Result<()> {
     result
 }
 
-/// Writes `bytes` to a new file at `path`. If a file exists at `path`, the function returns an
-/// error of the kind `AlreadyExists` and does not change that file.
+/// Writes `bytes` to a new file at `path`. If a file exists at `path`, the function returns the
+/// error kind `AlreadyExists` and does not change that file.
 pub fn create(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
     let result = file.write_all(bytes).and_then(|()| file.sync_all());

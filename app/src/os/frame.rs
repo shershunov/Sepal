@@ -5,8 +5,9 @@ use windows_sys::Win32::Graphics::Dwm::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXICON, SM_CXSMICON};
 
-/// Returns the small and the large icon size in pixels for the scale of the main screen. Windows
-/// shows the small icon in the title bar and the large icon in the taskbar and in Alt+Tab.
+/// Returns the small and the large icon size in pixels. The sizes match the scale of the main
+/// screen. Windows shows the small icon in the title bar and the large icon in the taskbar and in
+/// Alt+Tab.
 pub(crate) fn icon_sizes() -> (u32, u32) {
     // SAFETY: the calls read system metrics and have no pointer arguments.
     let (small, large) = unsafe { (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CXICON)) };

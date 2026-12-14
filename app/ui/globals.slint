@@ -52,7 +52,8 @@ export struct Detail {
     key: bool,
     public-key: string,
     fingerprint: string,
-    // The key type and the format of the private key file, for example "Ed25519, OpenSSH format".
+    // The key type, the file format and the passphrase state of the private key file, for example
+    // "Ed25519, OpenSSH format, without a passphrase".
     key-file: string,
 }
 
@@ -75,7 +76,8 @@ export struct Draft {
     tags: string,
     notes: string,
     favorite: bool,
-    // The item is an SSH key. Its form has the title, the passphrase, the tags and the notes.
+    // The item is an SSH key. Its form has the title, the passphrase, the tags, the notes and the
+    // favorite switch.
     key: bool,
 }
 
@@ -167,8 +169,8 @@ export global Session {
     in property <string> selected;
     in property <int> selected-index: -1;
     in property <Detail> detail;
-    // The one-time code of the selected item. The timer of the controller changes only these two
-    // values each second, so the rest of the details stays in place.
+    // The one-time code of the selected item. Each second, the timer of the controller changes
+    // only these two values. The rest of the details stays in place.
     in property <string> otp-code;
     in property <int> otp-remaining;
     in property <string> report;
@@ -183,7 +185,7 @@ export global Session {
     callback select(string);
     callback move-selection(int);
     callback copy(string);
-    // Copies a field of the item with this ID: "username" or "password".
+    // Copies a field of the item with this ID: "username", "password" or "public-key".
     callback copy-item(string, string);
     // The list of all items shows the favorites and the tags as groups.
     in property <bool> group-by-tag: true;

@@ -2,14 +2,13 @@
 //!
 //! Slint and Sepal find a shortcut by its letter, for example Ctrl+C. On a Cyrillic or Greek
 //! layout, the same key gives a different letter that does not match a shortcut. For such a layout,
-//! this module gives the Latin letter at the place of the key, as other Windows programs do. A
-//! layout with Latin letters, for example German, keeps its own letters.
+//! this module gives the Latin letter at the place of the key. Other Windows programs do the same.
+//! A layout with Latin letters, for example German, keeps its own letters.
 
 use slint::winit_030::winit::keyboard::{Key, KeyCode, PhysicalKey};
 
-/// Returns the Latin letter for the place of a key on the US layout. The caller uses it for a key
-/// with Ctrl. Returns `None` if the key gives ASCII text itself, or if the key is not one of the
-/// letters A to Z.
+/// Returns the Latin letter at the place of a key on the American layout. Use it for a key with
+/// Ctrl. Returns `None` if the key gives ASCII text or is not a letter key from A to Z.
 pub(crate) fn latin_letter(logical: &Key, physical: PhysicalKey) -> Option<char> {
     let Key::Character(text) = logical else {
         return None;
@@ -78,7 +77,7 @@ mod tests {
     #[test]
     fn a_latin_layout_keeps_its_letters() {
         assert_eq!(letter("c", KeyCode::KeyC), None);
-        // German: the key Y of the US layout gives z.
+        // The German layout gives z on the key that has Y on the American layout.
         assert_eq!(letter("z", KeyCode::KeyY), None);
     }
 

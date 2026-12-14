@@ -1,5 +1,3 @@
-//! The settings of the application in `%APPDATA%\Sepal\settings.json`.
-
 use std::fs;
 use std::io;
 use std::path::PathBuf;

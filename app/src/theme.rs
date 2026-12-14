@@ -42,7 +42,7 @@ const fn scheme(id: &'static str, name: &'static str, values: Values) -> Scheme 
     }
 }
 
-/// In the order of the settings. Each scheme is dark and has one accent color.
+/// The schemes in the order of the settings. Each scheme is dark and has one accent color.
 pub(crate) const SCHEMES: [Scheme; 5] = [
     scheme(
         "basalt",

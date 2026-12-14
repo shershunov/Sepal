@@ -163,8 +163,8 @@ fn same_key(left: &str, right: &str) -> bool {
     }
 }
 
-/// Makes an SSH key item from a private key file and the public key file next to it. `name` is
-/// the title of the item.
+/// Makes an SSH key item from a private key file. `public_file` is the public key file next to
+/// it, if one exists. `name` is the title of the item.
 pub(crate) fn import(
     name: &str,
     data: &[u8],
@@ -193,7 +193,7 @@ pub(crate) fn import(
     })
 }
 
-/// The title of an item for a key file: the file name without the extension of a key file.
+/// Returns the item title for a key file. It is the file name without a key file extension.
 pub(crate) fn title_of(file_name: &str) -> &str {
     [".ppk", ".pem", ".key"]
         .iter()
@@ -225,8 +225,9 @@ pub(crate) fn file_name(title: &str, format: Option<Format>) -> String {
     name
 }
 
-/// Returns true if the passphrase opens the private key. Returns `None` if Sepal cannot check it:
-/// the key has no passphrase, or Sepal cannot read the format or the encryption of the file.
+/// Returns true if the passphrase opens the private key. Returns `None` if the key has no
+/// passphrase, or if Sepal cannot read the file or its encryption. A file with more than
+/// `MAX_CHECK_ROUNDS` rounds also gives `None`.
 pub(crate) fn opens(data: &[u8], passphrase: &str) -> Option<bool> {
     if format_of(data) != Some(Format::OpenSsh) {
         return None;

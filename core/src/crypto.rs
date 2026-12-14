@@ -18,7 +18,7 @@ pub(crate) fn empty_key() -> Key {
     Box::new(Zeroizing::new([0; KEY_LEN]))
 }
 
-/// The Argon2id cost of a key slot. `iterations` is the number of passes, and `parallelism` is the
+/// The Argon2id cost of a key slot. `iterations` is the number of passes. `parallelism` is the
 /// number of lanes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KdfParams {
@@ -100,7 +100,7 @@ fn argon2(
         .map_err(|_| CryptoError::Kdf)
 }
 
-/// Derives the key of a key slot of kind 1.
+/// Derives the key for a key slot of kind 1.
 pub(crate) fn derive_key(
     password: &[u8],
     salt: &[u8; SALT_LEN],
@@ -111,7 +111,7 @@ pub(crate) fn derive_key(
     Ok(key)
 }
 
-/// Derives the key and the key commitment of a key slot of kind 2. Two passwords give the same
+/// Derives the key and the key commitment for a key slot of kind 2. Two passwords give the same
 /// commitment with a probability of 2^-192.
 pub(crate) fn derive_committed_key(
     password: &[u8],
