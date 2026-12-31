@@ -56,7 +56,15 @@ Sepal has five dark color schemes.
 
 Select **New item** and then **Bank card**. Enter a title, the card number, the name on the card and the expiry date. The CVV/CVC is optional.
 
+Sepal displays the card number in groups of four digits as you type. For the expiry date, type `0531` to get `05/31`.
+
 The list shows only the last four digits of the card number. After you unlock the vault, you can show or copy the number and the CVV/CVC separately.
+
+### API keys
+
+Select **API keys** and then **New API key**. Enter a title, the service name and the key. The expiry date is optional.
+
+You can search by service, sort by expiry date and copy a key without showing it.
 
 ### SSH keys
 
