@@ -1,6 +1,6 @@
 use sepal_core::BankCard;
 
-use crate::Draft;
+use crate::{CardEdit, Draft};
 
 fn digits(value: &str) -> bool {
     value.bytes().all(|byte| byte.is_ascii_digit())
@@ -72,6 +72,50 @@ pub(crate) fn grouped(number: &str) -> String {
     result
 }
 
+pub(crate) fn separator(text: &str, offset: i32) -> bool {
+    let Ok(index) = usize::try_from(offset) else {
+        return false;
+    };
+    matches!(text.as_bytes().get(index), Some(b' ' | b'/'))
+}
+
+fn format_input(
+    text: &str,
+    cursor: i32,
+    filter: fn(&str) -> String,
+    format: fn(&str) -> String,
+) -> CardEdit {
+    let number = filter(text);
+    if !digits(&number) {
+        return CardEdit {
+            text: text.into(),
+            cursor,
+        };
+    }
+    let offset = usize::try_from(cursor).unwrap_or_default();
+    let prefix = filter(text.get(..offset).unwrap_or(text));
+    CardEdit {
+        text: format(&number).into(),
+        cursor: i32::try_from(format(&prefix).len()).unwrap_or(cursor),
+    }
+}
+
+pub(crate) fn edit_number(text: &str, cursor: i32) -> CardEdit {
+    format_input(text, cursor, number_digits, grouped)
+}
+
+pub(crate) fn edit_expiry(text: &str, cursor: i32) -> CardEdit {
+    format_input(
+        text,
+        cursor,
+        |value| value.replace('/', ""),
+        |value| match value.split_at_checked(2) {
+            Some((month, year)) => format!("{month}/{year}"),
+            None => value.to_owned(),
+        },
+    )
+}
+
 #[cfg(any(test, feature = "demo"))]
 pub(crate) fn sample() -> sepal_core::Item {
     let mut item = sepal_core::Item::default();
@@ -95,6 +139,40 @@ mod tests {
             card_holder: " Anna Lake ".into(),
             card_expiry: "0929".into(),
             ..Draft::default()
+        }
+    }
+
+    #[test]
+    fn number_edits_keep_the_cursor_after_the_same_digits() {
+        for (text, cursor, expected, offset) in [
+            ("", 0, "", 0),
+            ("0012", 4, "0012", 4),
+            ("00123", 5, "0012 3", 6),
+            ("0012-3456 7890-1234", 19, "0012 3456 7890 1234", 19),
+            ("00123 4567 8901", 5, "0012 3456 7890 1", 6),
+            ("0012345678901234567", 19, "0012 3456 7890 1234 567", 23),
+            ("00x1234", 3, "00x1234", 3),
+        ] {
+            let edit = edit_number(text, cursor);
+            assert!(edit.text == expected);
+            assert_eq!(edit.cursor, offset);
+        }
+    }
+
+    #[test]
+    fn expiry_edits_insert_one_slash_after_the_month() {
+        for (text, cursor, expected, offset) in [
+            ("0", 1, "0", 1),
+            ("05", 2, "05/", 3),
+            ("05//", 4, "05/", 3),
+            ("0531", 4, "05/31", 5),
+            ("05/31", 5, "05/31", 5),
+            ("093/1", 2, "09/31", 3),
+            ("05/3x", 5, "05/3x", 5),
+        ] {
+            let edit = edit_expiry(text, cursor);
+            assert_eq!(edit.text, expected);
+            assert_eq!(edit.cursor, offset);
         }
     }
 

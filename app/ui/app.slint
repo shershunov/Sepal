@@ -1,5 +1,5 @@
 import { Motion, Palette, Theme } from "theme.slint";
-import { Backdrop, BackupRow, Choice, Detail, Draft, FieldRow, GenOptions, ItemRow, PaletteRow, SchemeRow, Screen, Session, SideEntry, WindowCtl } from "globals.slint";
+import { ApiExpiry, ApiSort, Backdrop, BackupRow, CardEdit, Choice, Detail, Draft, FieldRow, GenOptions, ItemRow, PaletteRow, SchemeRow, Screen, Session, SideEntry, WindowCtl } from "globals.slint";
 import { ResizeFrame, TitleBar } from "frame.slint";
 import { CreateView, UnlockView, WelcomeView } from "unlock.slint";
 import { DeleteDialog, ExportDialog, GeneratorDialog, KeePassDialog, Sidebar, WorkArea } from "vault.slint";
@@ -8,7 +8,7 @@ import { RestoreDialog } from "settings.slint";
 import { Palette as LibraryPalette } from "std-widgets.slint";
 import { InputMethod, TextClip, Tip, TooltipLayer } from "widgets.slint";
 
-export { Backdrop, BackupRow, Choice, Detail, Draft, FieldRow, GenOptions, InputMethod, ItemRow, Palette, PaletteRow, SchemeRow, Screen, Session, SideEntry, TextClip, Theme, WindowCtl }
+export { ApiExpiry, ApiSort, Backdrop, BackupRow, CardEdit, Choice, Detail, Draft, FieldRow, GenOptions, InputMethod, ItemRow, Palette, PaletteRow, SchemeRow, Screen, Session, SideEntry, TextClip, Theme, WindowCtl }
 
 export component AppWindow inherits Window {
     title: "Sepal";
@@ -152,7 +152,7 @@ export component AppWindow inherits Window {
                     Session.search-focus += 1;
                     return accept;
                 }
-                if root.letter(event.text, "n") {
+                if root.letter(event.text, "n") && !Session.editing {
                     Session.new-item();
                     return accept;
                 }
@@ -170,7 +170,7 @@ export component AppWindow inherits Window {
                     return accept;
                 }
                 if root.letter(event.text, "c") {
-                    Session.copy("password");
+                    Session.copy(Session.detail.api ? "api-key" : "password");
                     return accept;
                 }
                 if root.letter(event.text, "b") {

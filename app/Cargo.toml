@@ -15,6 +15,7 @@ demo = []
 [dependencies]
 # The default features add image support. Sepal copies only text.
 arboard = { version = "3.7.0", default-features = false }
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 csv = "1.4.0"
 sepal-core.workspace = true
 serde = { version = "1.0.228", features = ["derive"] }

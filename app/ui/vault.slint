@@ -4,6 +4,7 @@ import { BrandMark, Button, Field, FocusRing, FormRow, Icon, KeyFocus, Line, Scr
 import { DragArea, WindowControls } from "frame.slint";
 import { PasswordField } from "unlock.slint";
 import { CardEditor, CardIcon, CardView } from "card.slint";
+import { ApiKeyList } from "api-keys.slint";
 import { SettingsView } from "settings.slint";
 import { Draft, FieldRow, ItemRow, Session } from "globals.slint";
 
@@ -206,7 +207,7 @@ export component Sidebar inherits Rectangle {
                 padding-bottom: 12px;
                 spacing: 2px;
                 for entry in Session.sections: SideRow {
-                    icon: entry.id == "favorites" ? Icons.star : entry.id == "otp" ? Icons.clock : Icons.layers;
+                    icon: entry.id == "favorites" ? Icons.star : entry.id == "otp" ? Icons.clock : entry.id == "api-keys" ? Icons.code-xml : Icons.layers;
                     label: entry.label;
                     count: entry.count;
                     current: Session.filter == entry.id && !Session.settings-open;
@@ -272,6 +273,7 @@ component ItemRowView inherits Rectangle {
     // The columns show when the row has room for them. All rows have one width, so the columns
     // line up.
     property <bool> wide: root.width > 640px;
+    property <bool> stacked-card: root.entry.card && root.width < 260px;
     height: 40px;
     border-radius: Theme.radius-control;
     background: root.current ? Theme.p.accent-ghost : area.has-hover ? Theme.p.bg-hover : transparent;
@@ -304,7 +306,13 @@ component ItemRowView inherits Rectangle {
                         ink: root.current ? Theme.p.accent : Theme.p.text-secondary;
                         stripe: Theme.p.bg-surface-alt;
                     }
-                    if !root.entry.card: Text {
+                    if root.entry.api: Icon {
+                        width: 16px;
+                        height: 16px;
+                        d: Icons.code-xml;
+                        ink: root.current ? Theme.p.accent : Theme.p.text-secondary;
+                    }
+                    if !root.entry.card && !root.entry.api: Text {
                         text: root.entry.letter;
                         font-family: Theme.ui-font;
                         font-size: Theme.text-xs;
@@ -315,7 +323,25 @@ component ItemRowView inherits Rectangle {
                     }
                 }
             }
-            HorizontalLayout {
+            if root.stacked-card: VerticalLayout {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                alignment: center;
+                Line {
+                    line: 18px;
+                    text: root.entry.title;
+                    font-size: Theme.text-sm;
+                    font-weight: 600;
+                    color: Theme.p.text-primary;
+                }
+                Line {
+                    line: 16px;
+                    text: root.entry.subtitle;
+                    font-size: Theme.text-xs;
+                    color: Theme.p.text-secondary;
+                }
+            }
+            if !root.stacked-card: HorizontalLayout {
                 horizontal-stretch: 1;
                 min-width: 0px;
                 spacing: 10px;
@@ -329,6 +355,7 @@ component ItemRowView inherits Rectangle {
                 Line {
                     horizontal-stretch: 1;
                     text: root.wide ? root.entry.host : root.entry.subtitle;
+                    min-width: root.entry.card ? self.preferred-width : 0px;
                     font-size: Theme.text-xs;
                     color: Theme.p.text-muted;
                 }
@@ -336,7 +363,7 @@ component ItemRowView inherits Rectangle {
             if area.has-hover && root.wide && !Session.codes-view && !root.entry.card: HorizontalLayout {
                 spacing: 2px;
                 horizontal-stretch: 0;
-                VerticalLayout {
+                if !root.entry.api: VerticalLayout {
                     alignment: center;
                     Button {
                         kind: "icon";
@@ -359,9 +386,9 @@ component ItemRowView inherits Rectangle {
                         height-of: 28px;
                         radius: 9px;
                         icon: Icons.key-round;
-                        tooltip: root.entry.key ? VaultText.copy-public-key : VaultText.copy-password;
+                        tooltip: root.entry.api ? "Copy API key" : root.entry.key ? VaultText.copy-public-key : VaultText.copy-password;
                         clicked => {
-                            Session.copy-item(root.entry.id, root.entry.key ? "public-key" : "password");
+                            Session.copy-item(root.entry.id, root.entry.api ? "api-key" : root.entry.key ? "public-key" : "password");
                         }
                     }
                 }
@@ -385,7 +412,7 @@ component ItemRowView inherits Rectangle {
                 font-size: Theme.text-xs;
                 color: Theme.p.text-muted;
             }
-            if root.wide: Line {
+            if root.wide && !root.entry.api: Line {
                 width: root.width * 0.24;
                 text: root.entry.username;
                 font-size: Theme.text-xs;
@@ -454,10 +481,21 @@ component ItemRowView inherits Rectangle {
                     }
                 }
             }
+            if root.entry.api && (root.wide || (root.entry.api-expiry.expired && root.width >= 300px)): Line {
+                text: root.entry.api-expiry.expired ? "Expired" : root.entry.api-expiry.date;
+                color: root.entry.api-expiry.expired ? Theme.p.danger-ink : Theme.p.text-muted;
+                font-size: Theme.text-xs;
+            }
             // Fixed slots keep the columns in line also for rows without the marks.
             VerticalLayout {
                 alignment: center;
                 width: 14px;
+                if root.entry.api && root.entry.api-expiry.expired: Icon {
+                    d: Icons.circle-alert;
+                    ink: Theme.p.danger-ink;
+                    width: 14px;
+                    height: 14px;
+                }
                 if root.entry.has-otp && !Session.codes-view: Icon {
                     width: 14px;
                     height: 14px;
@@ -538,7 +576,7 @@ export component ItemList inherits Rectangle {
                 color: Theme.p.text-muted;
                 horizontal-alignment: center;
             }
-            if Session.total == 0: HorizontalLayout {
+            if Session.total == 0 && !Session.editing: HorizontalLayout {
                 alignment: center;
                 spacing: 8px;
                 Button {
@@ -821,6 +859,7 @@ export component DetailView inherits Rectangle {
                     horizontal-stretch: 1;
                     Text {
                         text: Session.detail.title;
+                        min-width: 0px;
                         font-family: Theme.ui-font;
                         font-size: Theme.text-xl;
                         font-weight: 600;
@@ -858,8 +897,8 @@ export component DetailView inherits Rectangle {
                         kind: Theme.compact ? "icon" : "";
                         text: Theme.compact ? "" : VaultText.edit;
                         icon: Icons.pencil;
-                        key: "Ctrl+E";
-                        tooltip: Theme.compact ? VaultText.edit + " (Ctrl+E)" : "";
+                        key: root.width < 440px ? "" : "Ctrl+E";
+                        tooltip: Theme.compact || root.width < 440px ? VaultText.edit + " (Ctrl+E)" : "";
                         clicked => {
                             Session.edit-item();
                         }
@@ -882,6 +921,57 @@ export component DetailView inherits Rectangle {
                 alignment: start;
                 for tag in Session.detail.tags: Tag {
                     text: tag;
+                }
+            }
+            if Session.detail.api: Block {
+                ValueRow {
+                    label: "Service";
+                    value: Session.detail.api-service;
+                    copy-tip: "Copy service";
+                    copy => { Session.copy("api-service"); }
+                }
+                ValueRow {
+                    label: "API key";
+                    value: Session.detail.api-value;
+                    secret: true;
+                    revealed: Session.detail.revealed;
+                    break-anywhere: true;
+                    copy-tip: "Copy API key (Ctrl+C)";
+                    copy => { Session.copy("api-key"); }
+                    reveal(show) => { Session.reveal(show); }
+                }
+                HorizontalLayout {
+                    height: 58px;
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    spacing: 8px;
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        Line {
+                            text: "Expiry date";
+                            color: Theme.p.text-muted;
+                            font-size: Theme.text-xs;
+                        }
+                        Line {
+                            text: Session.detail.api-expiry.date;
+                            color: Theme.p.text-primary;
+                        }
+                    }
+                    if Session.detail.api-expiry.expired: VerticalLayout {
+                        alignment: center;
+                        Icon {
+                            d: Icons.circle-alert;
+                            width: 14px;
+                            height: 14px;
+                            ink: Theme.p.danger-ink;
+                        }
+                    }
+                    Line {
+                        text: Session.detail.api-expiry.status;
+                        color: Session.detail.api-expiry.expired ? Theme.p.danger-ink : Theme.p.text-muted;
+                        font-size: Theme.text-xs;
+                    }
                 }
             }
             if Session.detail.card: CardView { }
@@ -1498,6 +1588,13 @@ component FieldEditor inherits Rectangle {
 
 export component FormView inherits Rectangle {
     property <string> item-id: Session.draft.id;
+    property <bool> can-change-type: username.text == "" && password.text == "" && url.text == "" && otp.text == "" && Session.draft-fields.length == 0;
+    function keep-common-fields() {
+        Session.draft.title = title.text;
+        Session.draft.tags = tags.text;
+        Session.draft.notes = notes.text;
+        Session.draft.favorite = root.favorite;
+    }
     public function save() {
         Session.save-draft({
             id: root.item-id,
@@ -1606,13 +1703,22 @@ export component FormView inherits Rectangle {
                 alignment: center;
                 Button {
                     text: "Bank card";
-                    enabled: username.text == "" && password.text == "" && url.text == "" && otp.text == "" && Session.draft-fields.length == 0;
+                    enabled: root.can-change-type;
                     clicked => {
                         Session.new-card();
-                        Session.draft.title = title.text;
-                        Session.draft.tags = tags.text;
-                        Session.draft.notes = notes.text;
-                        Session.draft.favorite = root.favorite;
+                        root.keep-common-fields();
+                    }
+                }
+            }
+            if root.item-id == "": VerticalLayout {
+                alignment: center;
+                Button {
+                    text: "API key";
+                    icon: root.width < 420px ? "" : Icons.code-xml;
+                    enabled: root.can-change-type;
+                    clicked => {
+                        Session.new-api-key();
+                        root.keep-common-fields();
                     }
                 }
             }
@@ -1620,8 +1726,8 @@ export component FormView inherits Rectangle {
             if root.item-id == "": VerticalLayout {
                 alignment: center;
                 Button {
-                    kind: root.width < 450px ? "icon" : "ghost";
-                    text: root.width < 450px ? "" : VaultText.import-keys;
+                    kind: root.width < 550px ? "icon" : "ghost";
+                    text: root.width < 550px ? "" : VaultText.import-keys;
                     tooltip: VaultText.import-keys;
                     icon: Icons.key-round;
                     clicked => {
@@ -1796,6 +1902,9 @@ export component FormView inherits Rectangle {
 component KeyOrCardForm inherits Rectangle {
     property <bool> favorite: Session.draft.favorite;
     property <string> passphrase: Session.draft.password;
+    property <string> service: Session.draft.api-service;
+    property <string> api-value: Session.draft.api-value;
+    property <string> expiry: Session.draft.api-expiry;
     property <string> card-number: Session.draft.card-number;
     property <string> card-holder: Session.draft.card-holder;
     property <string> card-expiry: Session.draft.card-expiry;
@@ -1814,6 +1923,10 @@ component KeyOrCardForm inherits Rectangle {
                 favorite: root.favorite,
                 key: Session.draft.key,
                 card: Session.draft.card,
+                api: Session.draft.api,
+                api-service: root.service,
+                api-value: root.api-value,
+                api-expiry: root.expiry,
                 card-number: root.card-number,
                 card-holder: root.card-holder,
                 card-expiry: root.card-expiry,
@@ -1861,7 +1974,7 @@ component KeyOrCardForm inherits Rectangle {
                 Line {
                     line: 40px;
                     horizontal-stretch: 1;
-                    text: Session.draft.key ? VaultText.edit-key-title : Session.draft.id == "" ? "New bank card" : "Edit bank card";
+                    text: Session.draft.api ? (Session.draft.id == "" ? "New API key" : "Edit API key") : Session.draft.key ? VaultText.edit-key-title : Session.draft.id == "" ? "New bank card" : "Edit bank card";
                     font-size: Theme.text-md;
                     font-weight: 600;
                     color: Theme.p.text-primary;
@@ -1876,20 +1989,92 @@ component KeyOrCardForm inherits Rectangle {
                     padding: 20px;
                     padding-top: 8px;
                     spacing: 16px;
-                    FormRow {
-                        label: VaultText.title;
-                        title := Field {
+                    HorizontalLayout {
+                        spacing: 12px;
+                        FormRow {
+                            horizontal-stretch: 1;
                             label: VaultText.title;
-                            submit => { root.save(); return true; }
-                            changed has-focus => {
-                                if self.has-focus { form-scroll.show-range(0px, 80px); }
+                            title := Field {
+                                label: VaultText.title;
+                                submit => { root.save(); return true; }
+                                changed has-focus => {
+                                    if self.has-focus { form-scroll.show-range(0px, 80px); }
+                                }
+                                invalid: Session.form-error-field == "title" && Session.form-error != "";
+                                changed invalid => {
+                                    if self.invalid { form-scroll.show-range(0px, 100px); }
+                                }
                             }
-                            invalid: Session.form-error-field == "title" && Session.form-error != "";
-                            changed invalid => {
-                                if self.invalid { form-scroll.show-range(0px, 100px); }
+                            if Session.form-error-field == "title" && Session.form-error != "": FormError {
+                                text: Session.form-error;
                             }
                         }
-                        if Session.form-error-field == "title" && Session.form-error != "": FormError {
+                        if Session.draft.api: FormRow {
+                            horizontal-stretch: 1;
+                            label: "Service";
+                            Field {
+                                label: "Service";
+                                placeholder: "GitHub";
+                                text <=> root.service;
+                                submit => { root.save(); return true; }
+                                changed has-focus => {
+                                    if self.has-focus { form-scroll.show-range(0px, 80px); }
+                                }
+                                invalid: Session.form-error-field == "api-service" && Session.form-error != "";
+                                changed invalid => {
+                                    if self.invalid { form-scroll.show-range(0px, 100px); }
+                                }
+                            }
+                            if Session.form-error-field == "api-service" && Session.form-error != "": FormError {
+                                text: Session.form-error;
+                            }
+                        }
+                    }
+                    if Session.draft.api: FormRow {
+                        label: "API key";
+                        PasswordField {
+                            label: "API key";
+                            text <=> root.api-value;
+                            submit => { root.save(); return true; }
+                            invalid: Session.form-error-field == "api-value" && Session.form-error != "";
+                            changed invalid => {
+                                if self.invalid { form-scroll.show-range(parent.y, parent.y + parent.height); }
+                            }
+                            changed has-focus => {
+                                if self.has-focus { form-scroll.show-range(parent.y, parent.y + parent.height); }
+                            }
+                        }
+                        if Session.form-error-field == "api-value" && Session.form-error != "": FormError {
+                            text: Session.form-error;
+                        }
+                    }
+                    if Session.draft.api: FormRow {
+                        label: "Expiry date (optional)";
+                        expiry-input := Field {
+                            label: "Expiry date";
+                            text <=> root.expiry;
+                            placeholder: "YYYY-MM-DD";
+                            mono: true;
+                            submit => { root.save(); return true; }
+                            invalid: Session.form-error-field == "api-expiry" && Session.form-error != "";
+                            changed invalid => {
+                                if self.invalid { form-scroll.show-range(parent.y, parent.y + parent.height); }
+                            }
+                            changed has-focus => {
+                                if self.has-focus { form-scroll.show-range(parent.y, parent.y + parent.height); }
+                            }
+                            end-space: root.expiry == "" ? 0px : 34px;
+                            if root.expiry != "": Button {
+                                width: 34px;
+                                x: expiry-input.width - self.width - 4px;
+                                kind: "icon";
+                                height-of: 34px;
+                                icon: Icons.x;
+                                tooltip: "Clear expiry date";
+                                clicked => { root.expiry = ""; }
+                            }
+                        }
+                        if Session.form-error-field == "api-expiry" && Session.form-error != "": FormError {
                             text: Session.form-error;
                         }
                     }
@@ -1993,9 +2178,9 @@ export component WorkArea inherits Rectangle {
             height: Theme.title-height;
             DragArea { }
             HorizontalLayout {
-                padding-left: Theme.compact ? 10px : 14px;
-                padding-right: Theme.compact ? 6px : 10px;
-                spacing: Theme.compact ? 4px : 8px;
+                padding-left: Theme.compact ? 4px : 14px;
+                padding-right: Theme.compact ? 2px : 10px;
+                spacing: Theme.compact ? 2px : 8px;
                 if Theme.narrow: VerticalLayout {
                     alignment: center;
                     Button {
@@ -2045,7 +2230,7 @@ export component WorkArea inherits Rectangle {
                             Session.move-selection(delta);
                         }
                         copy-empty => {
-                            Session.copy("password");
+                            Session.copy(Session.detail.api ? "api-key" : "password");
                         }
                     }
                 }
@@ -2070,10 +2255,11 @@ export component WorkArea inherits Rectangle {
                     alignment: center;
                     Button {
                         kind: "primary";
-                        text: Theme.compact ? "" : VaultText.new-item;
+                        text: Theme.compact ? "" : Session.filter == "api-keys" ? "New API key" : VaultText.new-item;
+                        enabled: !Session.editing;
                         icon: Icons.plus;
                         key: Theme.compact ? "" : "Ctrl+N";
-                        tooltip: Theme.compact ? VaultText.new-item + " (Ctrl+N)" : "";
+                        tooltip: Theme.compact ? (Session.filter == "api-keys" ? "New API key" : VaultText.new-item) + " (Ctrl+N)" : "";
                         clicked => {
                             Session.new-item();
                         }
@@ -2127,7 +2313,10 @@ export component WorkArea inherits Rectangle {
             vertical-stretch: 1;
             SettingsView { }
         }
-        if !Session.settings-open: HorizontalLayout {
+        if !Session.settings-open && Session.filter == "api-keys" && !Session.editing: ApiKeyList {
+            vertical-stretch: 1;
+        }
+        if !Session.settings-open && (Session.filter != "api-keys" || Session.editing): HorizontalLayout {
             vertical-stretch: 1;
             padding-right: Theme.compact ? 0px : 8px;
             padding-bottom: Theme.compact ? 0px : 8px;
@@ -2140,8 +2329,8 @@ export component WorkArea inherits Rectangle {
                 max-width: Theme.compact ? 640px : 560px;
                 border-radius: Theme.radius-surface - 6px;
                 background: Theme.compact ? transparent : Theme.p.bg-surface.with-alpha(0.45);
-                if Session.editing && !Session.draft.key && !Session.draft.card: FormView { }
-                if Session.editing && (Session.draft.key || Session.draft.card): KeyOrCardForm { }
+                if Session.editing && !Session.draft.key && !Session.draft.card && !Session.draft.api: FormView { }
+                if Session.editing && (Session.draft.key || Session.draft.card || Session.draft.api): KeyOrCardForm { }
                 if !Session.editing: DetailView { with-back: Theme.compact; }
             }
         }

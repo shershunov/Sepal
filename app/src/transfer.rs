@@ -470,8 +470,8 @@ pub(crate) fn is_known(item: &Item, known: &[Item]) -> bool {
     })
 }
 
-/// Returns the items as a CSV file. The file holds the passwords as plain text. An SSH key item
-/// stays out. A CSV file has no column for a key file, and the private key has its own export.
+/// Exports only logins to CSV.
+/// The file stores passwords, TOTP secrets and hidden fields in plain text.
 pub(crate) fn export(items: &[Item]) -> Result<Zeroizing<Vec<u8>>, csv::Error> {
     let mut writer = csv::Writer::from_writer(Vec::new());
     writer.write_record([
@@ -791,7 +791,7 @@ mod tests {
     }
 
     #[test]
-    fn export_leaves_the_ssh_keys_and_cards_out() {
+    fn export_leaves_the_ssh_keys_api_keys_and_cards_out() {
         let mut login = Item::default();
         login.title = "Mail".to_owned();
         login.password = "pw".to_owned();
@@ -805,11 +805,16 @@ mod tests {
         card.title = "Everyday".into();
         card.card.number = "4242424242424242".into();
         card.card.cvv = "012".into();
-        let exported = export(&[login, key.clone(), card]).unwrap();
+        let mut api = Item::default();
+        api.kind = ItemKind::ApiKey;
+        api.title = "Build bot".into();
+        api.api_key.value = "demo_token".into();
+        let exported = export(&[login, key.clone(), card, api]).unwrap();
         let again = parse(&exported).unwrap();
         assert_eq!(titles(&again), ["Mail"]);
         let text = String::from_utf8_lossy(&exported);
         assert!(!text.contains("passphrase") && !text.contains("private key file"));
+        assert!(!text.contains("demo_token"));
         // A login with the title of the key is a different item.
         let mut same_title = Item::default();
         same_title.title = "Server".to_owned();

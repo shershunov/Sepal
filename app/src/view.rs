@@ -1,22 +1,26 @@
 use sepal_core::{Item, ItemId, ItemKind};
 
-use crate::card;
+use crate::{ApiSort, card};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Filter {
     All,
     Favorites,
     Otp,
+    ApiKeys,
     Tag(String),
 }
 
 pub(crate) const TAG_PREFIX: &str = "tag:";
+pub(crate) const SECTIONS: [Filter; 4] =
+    [Filter::All, Filter::Favorites, Filter::Otp, Filter::ApiKeys];
 
 impl Filter {
     pub(crate) fn from_id(id: &str) -> Self {
         match id {
             "favorites" => Self::Favorites,
             "otp" => Self::Otp,
+            "api-keys" => Self::ApiKeys,
             _ => id
                 .strip_prefix(TAG_PREFIX)
                 .map_or(Self::All, |tag| Self::Tag(tag.to_owned())),
@@ -28,6 +32,7 @@ impl Filter {
             Self::All => "all".to_owned(),
             Self::Favorites => "favorites".to_owned(),
             Self::Otp => "otp".to_owned(),
+            Self::ApiKeys => "api-keys".to_owned(),
             Self::Tag(tag) => format!("{TAG_PREFIX}{tag}"),
         }
     }
@@ -37,6 +42,7 @@ impl Filter {
             Self::All => text::ALL.to_owned(),
             Self::Favorites => text::FAVORITES.to_owned(),
             Self::Otp => text::OTP.to_owned(),
+            Self::ApiKeys => "API keys".to_owned(),
             Self::Tag(tag) => tag.clone(),
         }
     }
@@ -46,6 +52,7 @@ impl Filter {
             Self::All => true,
             Self::Favorites => item.favorite,
             Self::Otp => !item.otp.trim().is_empty(),
+            Self::ApiKeys => item.kind == ItemKind::ApiKey,
             Self::Tag(tag) => item.tags.iter().any(|item_tag| item_tag == tag),
         }
     }
@@ -68,6 +75,7 @@ fn found(item: &Item, query: &str) -> bool {
         return true;
     }
     contains_folded(&item.title, &query)
+        || (item.kind == ItemKind::ApiKey && contains_folded(&item.api_key.service, &query))
         || (item.kind == ItemKind::BankCard && card::suffix(&item.card.number).contains(&query))
         || contains_folded(&item.username, &query)
         || contains_folded(&item.url, &query)
@@ -90,6 +98,29 @@ pub(crate) fn visible(items: &[Item], filter: &Filter, query: &str) -> Vec<ItemI
         .into_iter()
         .map(|item| item.id)
         .collect()
+}
+
+pub(crate) fn api_keys(
+    items: &[Item],
+    query: &str,
+    sort: ApiSort,
+    descending: bool,
+) -> Vec<ItemId> {
+    let mut keys = shown(items, &Filter::ApiKeys, query);
+    match sort {
+        ApiSort::Title => {}
+        ApiSort::Service => keys.sort_by_cached_key(|item| item.api_key.service.to_lowercase()),
+        ApiSort::Expiry => keys.sort_by(|a, b| {
+            let (a, b) = (&a.api_key.expiry, &b.api_key.expiry);
+            a.is_empty()
+                .cmp(&b.is_empty())
+                .then_with(|| if descending { b.cmp(a) } else { a.cmp(b) })
+        }),
+    }
+    if descending && sort != ApiSort::Expiry {
+        keys.reverse();
+    }
+    keys.into_iter().map(|item| item.id).collect()
 }
 
 pub(crate) struct Group {
@@ -126,7 +157,7 @@ pub(crate) fn groups(items: &[Item], filter: &Filter, query: &str) -> Vec<Group>
 }
 
 pub(crate) fn sections(items: &[Item]) -> Vec<(Filter, usize)> {
-    [Filter::All, Filter::Favorites, Filter::Otp]
+    SECTIONS
         .into_iter()
         .map(|filter| {
             let count = items.iter().filter(|item| filter.includes(item)).count();
@@ -169,7 +200,9 @@ pub(crate) fn host(url: &str) -> &str {
 }
 
 pub(crate) fn subtitle(item: &Item) -> String {
-    if item.kind == ItemKind::BankCard {
+    if item.kind == ItemKind::ApiKey {
+        item.api_key.service.clone()
+    } else if item.kind == ItemKind::BankCard {
         format!("•••• {}", card::suffix(&item.card.number))
     } else if item.username.is_empty() {
         host(&item.url).to_owned()
@@ -216,10 +249,49 @@ mod tests {
             Filter::All,
             Filter::Favorites,
             Filter::Otp,
+            Filter::ApiKeys,
             Filter::Tag("work".into()),
         ] {
             assert_eq!(Filter::from_id(&filter.id()), filter);
         }
+    }
+
+    #[test]
+    fn api_keys_sort_by_calendar_date_and_leave_undated_items_last() {
+        let key = |title, service: &str, expiry: &str| {
+            let mut item = item(title, &[], false);
+            item.kind = ItemKind::ApiKey;
+            item.api_key.service = service.into();
+            item.api_key.expiry = expiry.into();
+            item.api_key.value = "demo_token".into();
+            item
+        };
+        let items = [
+            key("Bot", "GitHub", "2029-01-01"),
+            key("Email", "Resend", ""),
+            key("Map", "Mapbox", "2028-12-31"),
+            item("Login", &[], false),
+        ];
+        let [bot, email, map, _] = items.each_ref().map(|item| item.id);
+        assert_eq!(
+            api_keys(&items, "", ApiSort::Expiry, false),
+            [map, bot, email]
+        );
+        assert_eq!(
+            api_keys(&items, "", ApiSort::Expiry, true),
+            [bot, map, email]
+        );
+        assert_eq!(
+            api_keys(&items, "", ApiSort::Title, false),
+            [bot, email, map]
+        );
+        assert_eq!(
+            api_keys(&items, "", ApiSort::Service, true),
+            [email, map, bot]
+        );
+        assert_eq!(api_keys(&items, "gitHub", ApiSort::Expiry, false), [bot]);
+        assert!(api_keys(&items, "demo_token", ApiSort::Expiry, false).is_empty());
+        assert!(sections(&items).contains(&(Filter::ApiKeys, 3)));
     }
 
     #[test]

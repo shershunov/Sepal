@@ -1,7 +1,19 @@
 export enum Screen { welcome, unlock, create, vault }
+export enum ApiSort { expiry, title, service }
 
-// A row of the item list. A narrow row shows the subtitle after the title. A wide row shows the
-// host of the website, the tags and the user name.
+export struct CardEdit {
+    text: string,
+    cursor: int,
+}
+
+export struct ApiExpiry {
+    date: string,
+    status: string,
+    expired: bool,
+}
+
+// For cards, `subtitle` and `host` show at most the last 4 digits of the card number.
+// For API keys, both fields show the service name.
 export struct ItemRow {
     id: string,
     title: string,
@@ -19,6 +31,8 @@ export struct ItemRow {
     // The item is an SSH key.
     key: bool,
     card: bool,
+    api: bool,
+    api-expiry: ApiExpiry,
     has-otp: bool,
     // The one-time code shows in the list only after a click on it.
     code-shown: bool,
@@ -33,8 +47,8 @@ export struct SideEntry {
     count: int,
 }
 
-// The item in the details. The password is empty until the user shows it. For an SSH key, the
-// password is the passphrase. The details never get the private key.
+// `password` and `api-value` stay empty until the user reveals the secret.
+// For SSH keys, `password` holds the passphrase. The details never get the private key.
 export struct Detail {
     id: string,
     title: string,
@@ -64,6 +78,10 @@ export struct Detail {
     number-shown: bool,
     cvv-shown: bool,
     has-cvv: bool,
+    api: bool,
+    api-service: string,
+    api-value: string,
+    api-expiry: ApiExpiry,
 }
 
 // An extra field of an item. The details get the value of a hidden field only after the user
@@ -94,6 +112,10 @@ export struct Draft {
     card-expiry: string,
     card-cvv: string,
     focus-cvv: bool,
+    api: bool,
+    api-service: string,
+    api-value: string,
+    api-expiry: string,
 }
 
 // The icon is a name that the palette maps to an icon.
@@ -184,9 +206,8 @@ export global Session {
     in property <string> selected;
     in property <int> selected-index: -1;
     in property <Detail> detail;
-    // The one-time code of the selected item. Each second, the timer of the controller changes
-    // only these two values. The rest of the details stays in place.
     in property <string> otp-code;
+    // `otp-remaining` gives the time in seconds until the next code for the selected item.
     in property <int> otp-remaining;
     in property <string> report;
     in property <bool> report-loss;
@@ -200,14 +221,20 @@ export global Session {
     callback select(string);
     callback move-selection(int);
     callback copy(string);
-    // Copies a field of the item with this ID: "username", "password" or "public-key".
+    // The caller passes the item ID and field name. The selection stays the same.
     callback copy-item(string, string);
+    in property <ApiSort> api-sort;
+    in property <bool> api-descending;
+    callback sort-api(ApiSort);
     // The list of all items shows the favorites and the tags as groups.
     in property <bool> group-by-tag: true;
     callback set-group-by-tag(bool);
     callback reveal(bool);
     callback reveal-card(string, bool);
     pure callback mask-number(string) -> string;
+    pure callback group-number(string, int) -> CardEdit;
+    pure callback format-expiry(string, int) -> CardEdit;
+    pure callback card-separator(string, int) -> bool;
     // The list shows the section One-time codes: each row with a code has its code, hidden
     // until a click.
     in property <bool> codes-view;
@@ -227,6 +254,7 @@ export global Session {
     in-out property <bool> confirm-delete;
     callback new-item();
     callback new-card();
+    callback new-api-key();
     callback edit-item();
     callback delete-item();
     callback save-draft(Draft);

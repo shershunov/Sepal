@@ -8,6 +8,7 @@ const MAX_ROWS: usize = 40;
 pub(crate) enum Action {
     NewItem,
     NewCard,
+    NewApiKey,
     Copy(&'static str),
     Edit,
     ToggleFavorite,
@@ -71,6 +72,7 @@ fn actions(items: &[Item], selected: Option<&Item>) -> Vec<Entry> {
     let mut actions = vec![
         entry(Action::NewItem, text::NEW_ITEM, "plus", "Ctrl+N"),
         entry(Action::NewCard, text::NEW_CARD, "plus", ""),
+        entry(Action::NewApiKey, "New API key", "api", ""),
     ];
     if let Some(item) = selected {
         let title = item.title.as_str();
@@ -80,6 +82,9 @@ fn actions(items: &[Item], selected: Option<&Item>) -> Vec<Entry> {
             actions.push(row);
         };
         let key = item.kind == ItemKind::SshKey;
+        if item.kind == ItemKind::ApiKey {
+            with_title(Action::Copy("api-key"), "Copy API key", "copy", "Ctrl+C");
+        }
         if item.kind == ItemKind::BankCard {
             with_title(Action::Copy("card-number"), "Copy card number", "copy", "");
             if !item.card.cvv.is_empty() {
@@ -128,7 +133,7 @@ fn actions(items: &[Item], selected: Option<&Item>) -> Vec<Entry> {
         with_title(Action::ToggleFavorite, favorite, "star", "");
         with_title(Action::Delete, text::DELETE, "trash", "Del");
     }
-    let mut filters = vec![Filter::All, Filter::Favorites, Filter::Otp];
+    let mut filters = view::SECTIONS.to_vec();
     filters.extend(
         view::tags(items)
             .into_iter()
@@ -139,9 +144,11 @@ fn actions(items: &[Item], selected: Option<&Item>) -> Vec<Entry> {
             Filter::All => "layers",
             Filter::Favorites => "star",
             Filter::Otp => "clock",
+            Filter::ApiKeys => "api",
             Filter::Tag(_) => "tag",
         };
         let label = match &filter {
+            Filter::ApiKeys => format!("{} {}", text::SHOW, filter.title()),
             Filter::Tag(tag) => format!("{} {tag}", text::SHOW_TAG),
             _ => format!("{} {}", text::SHOW, filter.title().to_lowercase()),
         };
@@ -179,7 +186,11 @@ pub(crate) fn entries(items: &[Item], selected: Option<&Item>, query: &str) -> V
                 action: Action::Open(id),
                 label: item.title.clone(),
                 detail: view::subtitle(item),
-                icon: "key-round",
+                icon: if item.kind == ItemKind::ApiKey {
+                    "api"
+                } else {
+                    "key-round"
+                },
                 key: "",
             });
         }
@@ -216,9 +227,11 @@ mod tests {
             [
                 "New item",
                 "New bank card",
+                "New API key",
                 "Show all items",
                 "Show favorites",
                 "Show one-time codes",
+                "Show API keys",
                 "Show tag work",
                 "Import items…",
                 "Import SSH keys…",
@@ -250,8 +263,31 @@ mod tests {
         let rows = entries(&items, items.first(), "key");
         assert_eq!(
             labels(&rows),
-            ["Copy public key", "Export private key…", "Import SSH keys…"]
+            [
+                "New API key",
+                "Copy public key",
+                "Export private key…",
+                "Show API keys",
+                "Import SSH keys…"
+            ]
         );
+    }
+
+    #[test]
+    fn api_key_search_finds_the_service_but_not_the_value() {
+        let mut key = Item::default();
+        key.kind = ItemKind::ApiKey;
+        key.title = "Build bot".into();
+        key.api_key.service = "GitHub".into();
+        key.api_key.value = "demo_token_123".into();
+        let items = [key];
+        let copy = entries(&items, items.first(), "copy");
+        assert_eq!(labels(&copy), ["Copy API key"]);
+        assert_eq!(copy[0].action, Action::Copy("api-key"));
+        assert!(entries(&items, None, "demo_token").is_empty());
+        let rows = entries(&items, None, "github");
+        assert_eq!(labels(&rows), ["Build bot"]);
+        assert_eq!(rows[0].detail, "GitHub");
     }
 
     #[test]

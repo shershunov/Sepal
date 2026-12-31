@@ -1,7 +1,7 @@
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { BrandMark, Button, Field, FormRow, Line } from "widgets.slint";
-import { Session } from "globals.slint";
+import { CardEdit, Session } from "globals.slint";
 
 export component CardIcon inherits Rectangle {
     in property <color> ink;
@@ -44,7 +44,7 @@ component Chip inherits Rectangle {
 
 component CardFace inherits Rectangle {
     out property <length> inset: self.width < 380px ? 16px : 22px;
-    height: max(216px, min(self.width * 0.61, 276px), content.preferred-height);
+    height: max(216px, self.width * 0.61, content.preferred-height);
     border-radius: Theme.radius-surface;
     background: @linear-gradient(55deg, Theme.p.accent.darker(1.7), Theme.p.accent.darker(1.3) 50%, Theme.p.accent.darker(0.25));
     clip: true;
@@ -79,7 +79,8 @@ component CardFace inherits Rectangle {
 component CardAction inherits Button {
     kind: "icon";
     height-of: 34px;
-    icon-ink: Theme.p.text-primary;
+    background: transparent;
+    icon-ink: root.hover ? #fff : Theme.p.text-primary;
 }
 
 component CardValue inherits HorizontalLayout {
@@ -90,6 +91,7 @@ component CardValue inherits HorizontalLayout {
     spacing: 4px;
     VerticalLayout {
         horizontal-stretch: 1;
+        alignment: end;
         spacing: 3px;
         Line {
             text: root.label;
@@ -99,6 +101,7 @@ component CardValue inherits HorizontalLayout {
         }
         Text {
             text: root.value;
+            min-width: 0px;
             color: Theme.p.text-primary;
             font-family: root.mono ? Theme.mono-font : Theme.ui-font;
             font-weight: 500;
@@ -127,7 +130,7 @@ export component CardView inherits CardFace {
             font-family: Theme.mono-font;
             font-weight: 500;
             min-width: 0px;
-            font-size: clamp(14px, (root.width - 2 * root.inset - 80px) / (max(1, Session.detail.card-number.character-count) * 0.61), 23px);
+            font-size: clamp((root.width - 2 * root.inset - 80px) / (max(1, self.text.character-count) * 0.61), Theme.text-sm, Theme.text-xl);
             vertical-alignment: center;
         }
         CardAction {
@@ -178,6 +181,21 @@ component CardInput inherits Field {
     }
 }
 
+component GroupedInput inherits CardInput {
+    public function apply-edit(edit: CardEdit) {
+        if self.text != edit.text {
+            self.text = edit.text;
+            self.set-cursor(edit.cursor);
+        }
+    }
+    before-delete(backward) => {
+        let pos = self.cursor-offset;
+        if Session.card-separator(self.text, backward ? pos - 1 : pos) {
+            self.set-cursor(backward ? pos - 1 : pos + 1);
+        }
+    }
+}
+
 export component CardEditor inherits VerticalLayout {
     callback save();
     callback show-range(length, length);
@@ -204,11 +222,12 @@ export component CardEditor inherits VerticalLayout {
         FormRow {
             label: "Card number";
             label-ink: Theme.p.text-primary;
-            number-input := CardInput {
+            number-input := GroupedInput {
                 submit => { root.save(); return true; }
                 label: "Card number";
                 placeholder: "0000 0000 0000 0000";
                 text <=> root.number;
+                edited(value) => { self.apply-edit(Session.group-number(value, self.cursor-offset)); }
                 secret: true;
                 mask: Session.mask-number(root.number);
                 invalid: root.error == "card-number";
@@ -232,11 +251,12 @@ export component CardEditor inherits VerticalLayout {
                 width: 108px;
                 label: "Expiry date";
                 label-ink: Theme.p.text-primary;
-                expiry-input := CardInput {
+                expiry-input := GroupedInput {
                     submit => { root.save(); return true; }
                     label: "Expiry date";
                     placeholder: "MM/YY";
                     text <=> root.expiry;
+                    edited(value) => { self.apply-edit(Session.format-expiry(value, self.cursor-offset)); }
                     invalid: root.error == "card-expiry";
                 }
             }

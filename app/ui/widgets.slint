@@ -223,7 +223,7 @@ export component Button inherits Rectangle {
     public function quiet-focus() {
         focus.take();
     }
-    property <bool> hover: area.has-hover && root.enabled;
+    out property <bool> hover: area.has-hover && root.enabled;
     property <brush> fill: kind == "primary" ? Theme.p.accent : kind == "danger" ? Theme.p.danger-bg : kind == "ghost" || kind == "icon" ? transparent : Theme.p.bg-surface-alt;
     property <brush> hover-fill: kind == "primary" ? Theme.p.accent-hi : kind == "danger" ? Theme.p.danger : kind == "ghost" || kind == "icon" ? Theme.p.bg-hover : Theme.p.bg-elevated;
     property <color> ink: kind == "primary" ? Theme.p.text-on-accent : kind == "danger" ? (hover ? Theme.p.text-on-accent : Theme.p.danger-ink) : kind == "ghost" ? (hover ? Theme.p.text-primary : Theme.p.text-secondary) : kind == "icon" ? (hover ? Theme.p.text-primary : Theme.p.text-muted) : Theme.p.text-primary;
@@ -341,6 +341,11 @@ export component Field inherits Rectangle {
     // Runs at each key that reaches the field.
     callback typed();
     out property <bool> has-focus: input.has-focus;
+    out property <int> cursor-offset: input.cursor-position-byte-offset;
+    callback before-delete(bool);
+    public function set-cursor(offset: int) {
+        input.set-selection-offsets(offset, offset);
+    }
     public function focus-input() {
         input.focus();
     }
@@ -387,6 +392,10 @@ export component Field inherits Rectangle {
         }
         key-pressed(event) => {
             root.typed();
+            if !event.modifiers.control && !event.modifiers.shift && self.anchor-position-byte-offset == self.cursor-position-byte-offset
+                && (event.text == Key.Backspace || event.text == Key.Delete) {
+                root.before-delete(event.text == Key.Backspace);
+            }
             if event.modifiers.control && event.text == Key.Return && root.submit() {
                 return accept;
             }

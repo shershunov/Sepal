@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use chrono::{Local, NaiveDate};
 use sepal_core::generator::{self, Options};
 use sepal_core::otp::Otp;
 use sepal_core::strength::{self, Estimate, Level, Weakness};
@@ -24,7 +25,6 @@ use slint::winit_030::winit::keyboard::ModifiersState;
 use slint::{ComponentHandle as _, Model as _, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use zeroize::{Zeroize as _, Zeroizing};
 
-use crate::card;
 use crate::clipboard::Clipboard;
 use crate::os::dialog::{self, Filter as FileFilter};
 use crate::palette::{self, Action};
@@ -32,6 +32,7 @@ use crate::settings::{self, Settings};
 use crate::ssh;
 use crate::transfer;
 use crate::view::{self, Filter};
+use crate::{ApiExpiry, ApiSort, api_key, card};
 use crate::{
     AppWindow, Backdrop, BackupRow, Detail, Draft, FieldRow, GenOptions, InputMethod, ItemRow,
     PaletteRow, SchemeRow, Screen, Session, SideEntry, TextClip, Theme, WindowCtl,
@@ -159,6 +160,7 @@ struct State {
     filter: Option<Filter>,
     query: String,
     visible: Vec<ItemId>,
+    list_day: Option<NaiveDate>,
     selected: Option<ItemId>,
     revealed: bool,
     number_shown: bool,
@@ -195,6 +197,15 @@ impl State {
         self.number_shown = false;
         self.cvv_shown = false;
         self.revealed_fields.clear();
+    }
+
+    fn hide_api_key(&mut self) {
+        if self
+            .selected_item()
+            .is_some_and(|item| item.kind == ItemKind::ApiKey)
+        {
+            self.revealed = false;
+        }
     }
 
     fn selected_item(&self) -> Option<&Item> {
@@ -395,11 +406,15 @@ fn import_message(added: usize, known: usize, one: &str, many: &str) -> String {
     }
 }
 
-/// The CSV export leaves the SSH keys out, and the message gives their number.
-fn export_message(items: usize, keys: usize, cards: usize) -> String {
+/// Reports `items` as exported logins and the other counts as skipped items.
+fn export_message(items: usize, keys: usize, cards: usize, api_keys: usize) -> String {
     let noun = if items == 1 { "item" } else { "items" };
     let mut message = format!("Exported {items} {noun}");
-    for (count, kind) in [(keys, "SSH key"), (cards, "bank card")] {
+    for (count, kind) in [
+        (keys, "SSH key"),
+        (cards, "bank card"),
+        (api_keys, "API key"),
+    ] {
         if count > 0 {
             let plural = if count == 1 { "" } else { "s" };
             message.push_str(&format!(", skipped {count} {kind}{plural}"));
@@ -515,17 +530,29 @@ fn key_file_text(item: &Item) -> String {
     }
 }
 
-fn item_row(item: &Item, code_shown: bool, time: u64) -> ItemRow {
+fn apply_kind_fields(item: &mut Item, draft: &Draft) -> Result<(), (&'static str, &'static str)> {
+    if draft.api {
+        item.api_key = api_key::from_draft(draft)?;
+        item.kind = ItemKind::ApiKey;
+    } else if draft.card {
+        item.card = card::from_draft(draft)?;
+        item.kind = ItemKind::BankCard;
+    }
+    Ok(())
+}
+
+fn item_row(item: &Item, code_shown: bool, time: u64, today: NaiveDate) -> ItemRow {
     let otp = code_shown.then(|| Otp::parse(&item.otp).ok()).flatten();
     let key = item.kind == ItemKind::SshKey;
     let card = item.kind == ItemKind::BankCard;
+    let api = item.kind == ItemKind::ApiKey;
     // The row of an SSH key shows the key type in the place of the user name or the website.
     let (subtitle, host) = if key {
         let kind = ssh::type_label(&item.public_key);
         (kind.clone(), kind)
-    } else if card {
-        let last = view::subtitle(item);
-        (last.clone(), last)
+    } else if card || api {
+        let subtitle = view::subtitle(item);
+        (subtitle.clone(), subtitle)
     } else {
         (view::subtitle(item), view::host(&item.url).to_owned())
     };
@@ -537,6 +564,12 @@ fn item_row(item: &Item, code_shown: bool, time: u64) -> ItemRow {
         host: host.into(),
         key,
         card,
+        api,
+        api_expiry: if api {
+            api_key::expiry(&item.api_key.expiry, today)
+        } else {
+            ApiExpiry::default()
+        },
         tags: ModelRc::new(VecModel::from(
             item.tags
                 .iter()
@@ -1132,6 +1165,7 @@ impl Controller {
             state.filter = None;
             state.selected = None;
             state.visible.clear();
+            state.list_day = None;
             state.hide();
             state.query.zeroize();
             state.toast_until = None;
@@ -1173,6 +1207,8 @@ impl Controller {
             session.set_query(SharedString::new());
             session.set_filter(Filter::All.id().into());
             session.set_filter_title(Filter::All.title().into());
+            session.set_api_sort(ApiSort::Expiry);
+            session.set_api_descending(false);
             // The message of a copied extra field has the name of the field.
             session.set_toast(SharedString::new());
             session.set_report(SharedString::new());
@@ -1240,10 +1276,31 @@ impl Controller {
         self.tags.set_vec(tags);
     }
 
+    fn set_filter(&self, filter: Filter) {
+        {
+            let mut state = self.state.borrow_mut();
+            state.hide_api_key();
+            state.filter = Some(filter);
+        }
+        self.refresh_list();
+        self.refresh_detail();
+    }
+
+    fn sort_api(&self, sort: ApiSort) {
+        let Some(app) = self.app() else { return };
+        let session = app.global::<Session>();
+        session.set_api_descending(session.get_api_sort() == sort && !session.get_api_descending());
+        session.set_api_sort(sort);
+        self.refresh_list();
+    }
+
     fn refresh_list(&self) {
         let Some(app) = self.app() else { return };
+        let session = app.global::<Session>();
+        let today = Local::now().date_naive();
         let rows = {
             let mut state = self.state.borrow_mut();
+            state.list_day = Some(today);
             let filter = state.filter();
             // A code shows only while the list stays in the section One-time codes.
             if filter != Filter::Otp {
@@ -1261,7 +1318,16 @@ impl Controller {
             } else {
                 vec![view::Group {
                     label: String::new(),
-                    ids: view::visible(vault.items(), &filter, &state.query),
+                    ids: if filter == Filter::ApiKeys {
+                        view::api_keys(
+                            vault.items(),
+                            &state.query,
+                            session.get_api_sort(),
+                            session.get_api_descending(),
+                        )
+                    } else {
+                        view::visible(vault.items(), &filter, &state.query)
+                    },
                 }]
             };
             let codes_view = filter == Filter::Otp;
@@ -1278,6 +1344,7 @@ impl Controller {
                         item,
                         codes_view && state.revealed_codes.contains(&item.id),
                         time,
+                        today,
                     );
                     if position == 0 {
                         row.group = group.label.as_str().into();
@@ -1297,7 +1364,6 @@ impl Controller {
                 state.hide();
             }
             state.visible = visible;
-            let session = app.global::<Session>();
             session.set_total(i32::try_from(total).unwrap_or(i32::MAX));
             session.set_filter(filter.id().into());
             session.set_codes_view(codes_view);
@@ -1354,6 +1420,7 @@ impl Controller {
         let Some(vault) = state.vault.as_ref() else {
             return;
         };
+        let Some(today) = state.list_day else { return };
         let codes_view = state.filter() == Filter::Otp;
         let time = u64::try_from(now()).unwrap_or(0);
         for (index, id) in state.visible.iter().enumerate() {
@@ -1363,7 +1430,8 @@ impl Controller {
                 continue;
             }
             if let Some(item) = vault.item(*id) {
-                self.items.set_row_data(index, item_row(item, shown, time));
+                self.items
+                    .set_row_data(index, item_row(item, shown, time, today));
             }
         }
     }
@@ -1426,9 +1494,22 @@ impl Controller {
             .map_or_else(String::new, |date| format!("{} {date}", text::EDITED));
         let key = item.kind == ItemKind::SshKey;
         let card = item.kind == ItemKind::BankCard;
+        let api = item.kind == ItemKind::ApiKey;
         session.set_detail(Detail {
             key,
             card,
+            api,
+            api_service: item.api_key.service.as_str().into(),
+            api_value: if api && state.revealed {
+                item.api_key.value.as_str().into()
+            } else {
+                SharedString::new()
+            },
+            api_expiry: if api {
+                api_key::expiry(&item.api_key.expiry, Local::now().date_naive())
+            } else {
+                ApiExpiry::default()
+            },
             card_number: if !card {
                 SharedString::new()
             } else if state.number_shown {
@@ -1549,6 +1630,12 @@ impl Controller {
         let item = id.and_then(|id| state.vault.as_ref()?.item(id));
         item.and_then(|item| {
             let (value, message) = match field {
+                "api-key" if item.kind == ItemKind::ApiKey => {
+                    (item.api_key.value.clone(), "API key copied")
+                }
+                "api-service" if item.kind == ItemKind::ApiKey => {
+                    (item.api_key.service.clone(), "Service copied")
+                }
                 "card-number" if item.kind == ItemKind::BankCard => {
                     (item.card.number.clone(), "Card number copied")
                 }
@@ -1707,7 +1794,7 @@ impl Controller {
         }
     }
 
-    fn new_item(&self, card: bool) {
+    fn new_item(&self, kind: ItemKind) {
         let Some(app) = self.app() else { return };
         if self.state.borrow().vault.is_none() {
             return;
@@ -1717,7 +1804,8 @@ impl Controller {
         let filter = self.state.borrow().filter();
         let session = app.global::<Session>();
         session.set_draft(Draft {
-            card,
+            card: kind == ItemKind::BankCard,
+            api: kind == ItemKind::ApiKey,
             tags: match &filter {
                 Filter::Tag(tag) => tag.as_str().into(),
                 _ => SharedString::new(),
@@ -1752,6 +1840,10 @@ impl Controller {
                 favorite: item.favorite,
                 key: item.kind == ItemKind::SshKey,
                 card: item.kind == ItemKind::BankCard,
+                api: item.kind == ItemKind::ApiKey,
+                api_service: item.api_key.service.as_str().into(),
+                api_value: item.api_key.value.as_str().into(),
+                api_expiry: item.api_key.expiry.as_str().into(),
                 card_number: card::grouped(&item.card.number).into(),
                 card_holder: item.card.holder.as_str().into(),
                 card_expiry: item.card.expiry.as_str().into(),
@@ -1882,18 +1974,20 @@ impl Controller {
             session.set_form_error(text::ENTER_OTP.into());
             return;
         }
-        let card = if draft.card {
-            match card::from_draft(draft) {
-                Ok(card) => Some(card),
-                Err((field, message)) => {
-                    session.set_form_error_field(field.into());
-                    session.set_form_error(message.into());
-                    return;
-                }
-            }
-        } else {
-            None
+        let id = ItemId::from_hex(&draft.id);
+        let mut item = {
+            let state = self.state.borrow();
+            let Some(vault) = state.vault.as_ref() else {
+                return;
+            };
+            id.and_then(|id| vault.item(id).cloned())
+                .unwrap_or_default()
         };
+        if let Err((field, message)) = apply_kind_fields(&mut item, draft) {
+            session.set_form_error_field(field.into());
+            session.set_form_error(message.into());
+            return;
+        }
         let rows: Vec<FieldRow> = self.draft_fields.iter().collect();
         if rows
             .iter()
@@ -1914,19 +2008,11 @@ impl Controller {
                 field
             })
             .collect();
-        let id = ItemId::from_hex(&draft.id);
         let saved = {
             let mut state = self.state.borrow_mut();
             let Some(vault) = state.vault.as_mut() else {
                 return;
             };
-            let mut item = id
-                .and_then(|id| vault.item(id).cloned())
-                .unwrap_or_default();
-            if let Some(card) = card {
-                item.kind = ItemKind::BankCard;
-                item.card = card;
-            }
             title.clone_into(&mut item.title);
             draft.username.as_str().clone_into(&mut item.username);
             draft.password.as_str().clone_into(&mut item.password);
@@ -2028,6 +2114,7 @@ impl Controller {
     fn palette_search(&self, query: &str) {
         let rows = {
             let mut state = self.state.borrow_mut();
+            let api_keys = state.filter == Some(Filter::ApiKeys);
             let entries = match state.vault.as_ref() {
                 Some(vault) => {
                     let selected = state.selected.and_then(|id| vault.item(id));
@@ -2041,7 +2128,12 @@ impl Controller {
                     label: entry.label.as_str().into(),
                     detail: entry.detail.as_str().into(),
                     icon: entry.icon.into(),
-                    key: entry.key.into(),
+                    key: match entry.action {
+                        Action::NewItem if api_keys => "",
+                        Action::NewApiKey if api_keys => "Ctrl+N",
+                        _ => entry.key,
+                    }
+                    .into(),
                 })
                 .collect();
             state.palette = entries;
@@ -2068,8 +2160,9 @@ impl Controller {
         self.state.borrow_mut().palette.clear();
         self.palette_rows.set_vec(Vec::new());
         match action {
-            Action::NewItem => self.new_item(false),
-            Action::NewCard => self.new_item(true),
+            Action::NewItem => self.new_item(ItemKind::Login),
+            Action::NewCard => self.new_item(ItemKind::BankCard),
+            Action::NewApiKey => self.new_item(ItemKind::ApiKey),
             Action::Copy(field) => self.copy(field),
             Action::Edit => self.edit_item(),
             Action::ToggleFavorite => self.toggle_favorite(),
@@ -2078,11 +2171,7 @@ impl Controller {
                     app.global::<Session>().set_confirm_delete(true);
                 }
             }
-            Action::Filter(filter) => {
-                self.state.borrow_mut().filter = Some(filter);
-                self.refresh_list();
-                self.refresh_detail();
-            }
+            Action::Filter(filter) => self.set_filter(filter),
             Action::Import => self.import(),
             Action::ImportKeys => self.import_keys(),
             Action::ExportKey => self.export_key(),
@@ -2411,16 +2500,15 @@ impl Controller {
             let Some(vault) = state.vault.as_ref() else {
                 return;
             };
-            let keys = vault
-                .items()
-                .iter()
-                .filter(|item| item.kind == ItemKind::SshKey)
-                .count();
-            let cards = vault
-                .items()
-                .iter()
-                .filter(|item| item.kind == ItemKind::BankCard)
-                .count();
+            let (mut logins, mut keys, mut cards, mut api_keys) = (0, 0, 0, 0);
+            for item in vault.items() {
+                match item.kind {
+                    ItemKind::Login => logins += 1,
+                    ItemKind::SshKey => keys += 1,
+                    ItemKind::BankCard => cards += 1,
+                    ItemKind::ApiKey => api_keys += 1,
+                }
+            }
             // A disk without access lists, for example a USB drive with FAT, still gets the file.
             transfer::export(vault.items())
                 .map_err(|error| error.to_string())
@@ -2428,16 +2516,18 @@ impl Controller {
                     crate::os::file::write_private(path, &data, false)
                         .map_err(|error| error.to_string())
                 })
-                .map(|()| (vault.items().len() - keys - cards, keys, cards))
+                .map(|()| export_message(logins, keys, cards, api_keys))
         };
         match result {
-            Ok((items, keys, cards)) => self.toast(&export_message(items, keys, cards)),
+            Ok(message) => self.toast(&message),
             Err(_) => self.show_error(text::EXPORT_FAILED),
         }
     }
 
     fn open_settings(&self) {
         let Some(app) = self.app() else { return };
+        self.state.borrow_mut().hide_api_key();
+        self.refresh_detail();
         let session = app.global::<Session>();
         let schemes: Vec<SchemeRow> = crate::theme::SCHEMES
             .iter()
@@ -2707,6 +2797,7 @@ impl Controller {
     fn open_item(&self, id: ItemId) {
         {
             let mut state = self.state.borrow_mut();
+            state.hide_api_key();
             state.filter = Some(Filter::All);
             state.query.clear();
         }
@@ -2760,7 +2851,10 @@ impl Controller {
             self.lock();
             return;
         }
-        if otp_shown {
+        if self.state.borrow().list_day != Some(Local::now().date_naive()) {
+            self.refresh_list();
+            self.refresh_detail();
+        } else if otp_shown {
             self.refresh_otp();
         }
         self.refresh_code_rows(None);
@@ -2860,16 +2954,15 @@ pub(crate) fn connect(app: &AppWindow, settings: Settings, capture_allowed: bool
     session.on_create(|password, confirm| with(|c| c.create(&password, &confirm)));
     session.on_restore_from_backup(|| with(Controller::restore_from_backup));
     session.on_show_backups(|| with(Controller::show_backups));
-    session.on_set_filter(|id| {
-        with(|c| {
-            c.state.borrow_mut().filter = Some(Filter::from_id(&id));
-            c.refresh_list();
-            c.refresh_detail();
-        });
-    });
+    session.on_set_filter(|id| with(|c| c.set_filter(Filter::from_id(&id))));
+    session.on_sort_api(|sort| with(|c| c.sort_api(sort)));
     session.on_search(|query| {
         with(|c| {
-            c.state.borrow_mut().query = query.to_string();
+            {
+                let mut state = c.state.borrow_mut();
+                state.hide_api_key();
+                state.query = query.to_string();
+            }
             c.refresh_list();
             c.refresh_detail();
         });
@@ -2884,6 +2977,9 @@ pub(crate) fn connect(app: &AppWindow, settings: Settings, capture_allowed: bool
     session.on_reveal(|show| with(|c| c.reveal(show)));
     session.on_reveal_card(|field, show| with(|c| c.reveal_card(&field, show)));
     session.on_mask_number(|number| card::masked(&number).into());
+    session.on_group_number(|text, cursor| card::edit_number(&text, cursor));
+    session.on_format_expiry(|text, cursor| card::edit_expiry(&text, cursor));
+    session.on_card_separator(|text, offset| card::separator(&text, offset));
     session.on_toggle_favorite(|| with(Controller::toggle_favorite));
     session.on_lock(|| with(Controller::lock));
     session.on_dismiss_report(|| {
@@ -2895,8 +2991,18 @@ pub(crate) fn connect(app: &AppWindow, settings: Settings, capture_allowed: bool
             }
         });
     });
-    session.on_new_item(|| with(|c| c.new_item(false)));
-    session.on_new_card(|| with(|c| c.new_item(true)));
+    session.on_new_item(|| {
+        with(|c| {
+            let kind = if c.state.borrow().filter == Some(Filter::ApiKeys) {
+                ItemKind::ApiKey
+            } else {
+                ItemKind::Login
+            };
+            c.new_item(kind);
+        });
+    });
+    session.on_new_card(|| with(|c| c.new_item(ItemKind::BankCard)));
+    session.on_new_api_key(|| with(|c| c.new_item(ItemKind::ApiKey)));
     session.on_edit_item(|| with(Controller::edit_item));
     session.on_delete_item(|| with(Controller::delete_item));
     session.on_save_draft(|draft| with(|c| c.save_draft(&draft)));
@@ -3578,6 +3684,310 @@ mod tests {
     }
 
     #[test]
+    fn new_item_shortcut_follows_the_api_key_filter() {
+        let (app, _window) = start();
+        open(vec![], None);
+        let session = app.global::<Session>();
+        for (filter, title) in [("api-keys", "New API key"), ("all", "New item")] {
+            session.invoke_set_filter(filter.into());
+            session.invoke_palette_search("new".into());
+            let shortcuts: Vec<_> = session
+                .get_palette_rows()
+                .iter()
+                .filter(|row| row.key == "Ctrl+N")
+                .map(|row| row.label.to_string())
+                .collect();
+            assert_eq!(shortcuts, [title]);
+        }
+    }
+
+    #[test]
+    fn new_item_opens_an_api_key_without_losing_the_title() {
+        let (app, window) = start();
+        open(vec![], None);
+        let session = app.global::<Session>();
+        session.invoke_new_item();
+        frame(&window);
+        type_text(&app, "Build bot");
+        click(&app, 975.0, 88.0);
+        frame(&window);
+        assert!(session.get_draft().api);
+        assert_eq!(session.get_draft().title, "Build bot");
+        press_with_control(&app, Key::Return);
+        assert_eq!(session.get_form_error_field(), "api-service");
+        press(&app, Key::Escape);
+        frame(&window);
+        assert!(!session.get_editing());
+    }
+
+    #[test]
+    fn api_key_form_saves_only_valid_fields_and_keeps_the_key_on_edit() {
+        let (app, window) = start();
+        let folder = test_folder("api-key");
+        let path = folder.join("Vault.sepal");
+        open(vec![], Some(path.clone()));
+        let session = app.global::<Session>();
+        session.invoke_set_filter("api-keys".into());
+        frame(&window);
+        press_with_control(&app, "n");
+        frame(&window);
+        assert!(session.get_draft().api);
+        type_text(&app, "Build bot");
+        press(&app, Key::Tab);
+        type_text(&app, "GitHub");
+        press(&app, Key::Tab);
+        type_text(&app, "000_Test+/==");
+        press(&app, Key::Tab);
+        press(&app, Key::Tab);
+        type_text(&app, "2028-02-29");
+        frame(&window);
+        app.window().set_size(PhysicalSize::new(380, 480));
+        frame(&window);
+        frame(&window);
+        press_with_control(&app, Key::Return);
+        frame(&window);
+        assert!(
+            session.get_form_error().is_empty(),
+            "{}",
+            session.get_form_error()
+        );
+        assert!(!session.get_editing());
+        let c = controller();
+        let id = c.state.borrow().selected.unwrap();
+        assert_eq!(session.get_detail().api_service, "GitHub");
+        assert_eq!(session.get_detail().api_expiry.date, "29 Feb 2028");
+        assert!(session.get_detail().api_value.is_empty());
+        assert!(c.copy_value(Some(id), "api-key").unwrap().0.as_str() == "000_Test+/==");
+        session.invoke_edit_item();
+        frame(&window);
+        press_with_control(&app, "n");
+        assert_eq!(session.get_draft().id, id.to_hex());
+        click(&app, 328.0, 335.0);
+        frame(&window);
+        click(&app, 320.0, 433.0);
+        frame(&window);
+        assert!(!session.get_editing());
+        assert_eq!(session.get_detail().api_expiry.date, "Not set");
+        session.invoke_edit_item();
+        frame(&window);
+        let mut draft = session.get_draft();
+        draft.api_expiry = "2029-02-29".into();
+        session.invoke_save_draft(draft.clone());
+        assert_eq!(session.get_form_error_field(), "api-expiry");
+        assert!(session.get_editing());
+        draft.api_expiry = SharedString::new();
+        draft.api_service = "GitHub Actions".into();
+        session.invoke_save_draft(draft);
+        frame(&window);
+        assert!(session.get_draft().api_value.is_empty());
+        let bytes = store::read(&path).unwrap();
+        let reopened = Vault::open(&bytes, MASTER.as_bytes()).unwrap();
+        let saved = reopened.vault.item(id).unwrap();
+        assert_eq!(saved.kind, ItemKind::ApiKey);
+        assert_eq!(saved.api_key.service, "GitHub Actions");
+        assert!(saved.api_key.value == "000_Test+/==");
+        assert!(saved.api_key.expiry.is_empty());
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    fn api_item(title: &str, service: &str, expiry: &str) -> Item {
+        let mut item = titled(title);
+        item.kind = ItemKind::ApiKey;
+        item.api_key.service = service.into();
+        item.api_key.expiry = expiry.into();
+        item.api_key.value = "demo_key_0123456789".into();
+        item
+    }
+
+    #[test]
+    fn api_key_rows_copy_by_id_and_only_show_the_selected_secret_on_request() {
+        let (app, window) = start();
+        let ids = open(
+            vec![
+                api_item("Build bot", "GitHub", "2099-03-15"),
+                api_item("Map preview", "Mapbox", "2000-12-12"),
+                api_item("Order emails", "Resend", ""),
+                titled("Mail"),
+            ],
+            None,
+        );
+        let c = controller();
+        let session = app.global::<Session>();
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let copy = requests.clone();
+        session.on_copy_item(move |id, field| {
+            copy.borrow_mut().push((id.to_string(), field.to_string()));
+        });
+        frame(&window);
+        click(&app, 95.0, 196.0);
+        frame(&window);
+        assert_eq!(session.get_filter(), "api-keys");
+        assert_eq!(c.items.row_count(), 3);
+        let first = c.items.row_data(0).unwrap();
+        assert!(first.api && first.api_expiry.expired);
+        assert_eq!(first.title, "Map preview");
+        assert_eq!(first.subtitle, "Mapbox");
+        assert_eq!(c.items.row_data(2).unwrap().api_expiry.date, "Not set");
+        assert!(session.get_detail().api_value.is_empty());
+        click(&app, 1022.0, 171.0);
+        assert_eq!(*requests.borrow(), [(ids[1].to_hex(), "api-key".into())]);
+        assert!(session.get_detail().api_value.is_empty());
+        click(&app, 984.0, 171.0);
+        frame(&window);
+        assert_eq!(session.get_selected(), ids[1].to_hex());
+        assert!(session.get_detail().api_value == "demo_key_0123456789");
+        session.invoke_move_selection(1);
+        assert_eq!(session.get_selected(), ids[0].to_hex());
+        assert!(session.get_detail().api_value.is_empty());
+        let fields = Rc::new(RefCell::new(Vec::new()));
+        let copied = fields.clone();
+        session.on_copy(move |field| copied.borrow_mut().push(field.to_string()));
+        press_with_control(&app, "c");
+        assert_eq!(*fields.borrow(), ["api-key"]);
+        assert!(session.get_detail().api_value.is_empty());
+        frame(&window);
+        click(&app, 692.0, 121.0);
+        assert_eq!(c.items.row_data(0).unwrap().title, "Build bot");
+        assert_eq!(session.get_selected_index(), 0);
+        session.invoke_reveal(true);
+        session.invoke_set_filter("all".into());
+        assert!(session.get_detail().api_value.is_empty());
+        assert!(c.copy_value(Some(ids[3]), "api-key").is_none());
+        assert!(c.copy_value(Some(ids[0]), "password").is_none());
+        session.invoke_search("demo_key".into());
+        assert_eq!(c.items.row_count(), 0);
+    }
+
+    #[test]
+    fn a_lock_drops_the_api_key_from_the_list_and_the_form() {
+        let (app, window) = start();
+        let value = secret(48, true);
+        let needles = [Needle::new(&value)];
+        let mut item = api_item("Build bot", "GitHub", "");
+        value.as_str().clone_into(&mut item.api_key.value);
+        drop(value);
+        let ids = open(vec![item], Some(a_path_without_a_file()));
+        let c = controller();
+        let session = app.global::<Session>();
+        session.invoke_set_filter("api-keys".into());
+        c.select(ids.first().copied());
+        c.reveal(true);
+        frame(&window);
+        assert_held(&needles);
+        c.edit_item();
+        frame(&window);
+        press(&app, Key::Tab);
+        press(&app, Key::Tab);
+        frame(&window);
+        c.lock();
+        turn();
+        assert!(session.get_detail().api_value.is_empty());
+        assert!(session.get_draft().api_value.is_empty());
+        assert!(c.copy_value(ids.first().copied(), "api-key").is_none());
+        assert_eq!(find_in_memory(&needles), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn a_long_card_title_keeps_the_edit_button_in_view() {
+        let (app, window) = start();
+        let mut item = card::sample();
+        item.title = "CorporateBusinessExpenseCard".into();
+        let ids = open(vec![item], None);
+        controller().select(ids.first().copied());
+        app.window().set_size(PhysicalSize::new(380, 580));
+        frame(&window);
+        frame(&window);
+        click(&app, 333.0, 113.0);
+        let session = app.global::<Session>();
+        assert!(session.get_editing());
+        assert_eq!(session.get_draft().title, "CorporateBusinessExpenseCard");
+    }
+
+    #[test]
+    fn card_copy_buttons_stay_on_the_card_when_a_long_name_wraps() {
+        let (app, window) = start();
+        let mut item = card::sample();
+        item.card.holder = "CHRISTOPHERWILLIAMS".into();
+        item.card.number = "0012345678901234567".into();
+        let ids = open(vec![item], None);
+        controller().select(ids.first().copied());
+        let session = app.global::<Session>();
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let copy = requests.clone();
+        session.on_copy(move |field| copy.borrow_mut().push(field.to_string()));
+        for (width, height, scale_factor) in [
+            (380, 580, 1.0),
+            (475, 725, 1.25),
+            (570, 870, 1.5),
+            (665, 1015, 1.75),
+            (760, 1160, 2.0),
+        ] {
+            app.window()
+                .dispatch_event(SlintEvent::ScaleFactorChanged { scale_factor });
+            app.window().set_size(PhysicalSize::new(width, height));
+            frame(&window);
+            frame(&window);
+            click(&app, 193.0, 343.0);
+            click(&app, 319.0, 343.0);
+            assert_eq!(
+                requests.take(),
+                ["card-holder", "card-expiry"],
+                "{scale_factor}"
+            );
+            assert!(!session.get_detail().number_shown && !session.get_detail().cvv_shown);
+        }
+    }
+
+    #[test]
+    fn card_rows_with_the_same_title_show_different_suffixes_in_a_narrow_list() {
+        let (app, window) = start();
+        let mut other = card::sample();
+        other.card.number = "4242424242429876".into();
+        let ids = open(vec![card::sample(), other, titled("Mail")], None);
+        controller().select(ids.last().copied());
+        for (width, left) in [(640, 8), (860, 236)] {
+            app.window().set_size(PhysicalSize::new(width, 600));
+            frame(&window);
+            let pixels = frame(&window);
+            // The vertical offset must match `row-step` in `ItemList`.
+            let differs = (133..171).any(|y| {
+                (left + 54..left + 176).any(|x| {
+                    brightness(&pixels, &window, x, y) != brightness(&pixels, &window, x, y + 42)
+                })
+            });
+            assert!(
+                differs,
+                "The list hides the last four digits at width {width}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_wide_card_limits_the_number_size_and_keeps_its_proportions() {
+        let (app, window) = start();
+        let mut item = card::sample();
+        item.card.number = "123456789012".into();
+        let ids = open(vec![item], None);
+        let c = controller();
+        c.select(ids.first().copied());
+        c.reveal_card("card-number", true);
+        app.window().set_size(PhysicalSize::new(639, 600));
+        frame(&window);
+        let pixels = frame(&window);
+        // The sample excludes the icons. The brightness threshold filters out the card pattern.
+        let rows = (235..360)
+            .filter(|&y| (50..285).any(|x| brightness(&pixels, &window, x, y) > 600))
+            .count();
+        assert!((12..=23).contains(&rows), "Card digits occupy {rows} rows");
+        let field = Rc::new(RefCell::new(SharedString::new()));
+        let copied = field.clone();
+        app.global::<Session>()
+            .on_copy(move |name| *copied.borrow_mut() = name);
+        click(&app, 572.0, 477.0);
+        assert_eq!(field.take(), "card-expiry");
+    }
+
+    #[test]
     fn card_secrets_stay_out_of_the_list_and_reveal_independently() {
         let (app, window) = start();
         let ids = open(vec![card::sample(), titled("Mail")], None);
@@ -3631,6 +4041,86 @@ mod tests {
         assert_eq!(session.get_detail().card_number, "•••• •••• •••• 4567");
         assert!(session.get_detail().card_cvv.is_empty());
         assert!(c.copy_value(ids.first().copied(), "card-number").is_none());
+    }
+
+    #[test]
+    fn card_actions_highlight_the_icon_without_tinting_the_pattern() {
+        let (app, window) = start();
+        let ids = open(vec![card::sample()], None);
+        controller().select(ids.first().copied());
+        app.window().set_size(PhysicalSize::new(506, 630));
+        frame(&window);
+        let idle = frame(&window);
+        window
+            .renderer
+            .set_repaint_buffer_type(RepaintBufferType::ReusedBuffer);
+        let mut pixels = idle.clone();
+        window.renderer.render(&mut pixels, 506);
+        for (center, left) in [(401.0, 392..410), (439.0, 430..448)] {
+            app.window().dispatch_event(SlintEvent::PointerMoved {
+                position: slint::LogicalPosition::new(center, 294.0),
+            });
+            turn();
+            window.renderer.render(&mut pixels, 506);
+            let mut highlighted = false;
+            // The tooltip casts a shadow along the bottom of the buttons.
+            for y in 279..305 {
+                for x in 384..456 {
+                    if pixels[y * 506 + x] != idle[y * 506 + x] {
+                        assert!(
+                            left.contains(&x) && (285..303).contains(&y),
+                            "Tint at ({x}, {y})"
+                        );
+                        highlighted = true;
+                    }
+                }
+            }
+            assert!(highlighted);
+        }
+    }
+
+    #[test]
+    fn card_editor_formats_digits_and_skips_separators_on_delete() {
+        let (app, window) = start();
+        open(vec![], None);
+        frame(&window);
+        let session = app.global::<Session>();
+        session.invoke_new_card();
+        frame(&window);
+        let draft = Rc::new(RefCell::new(Draft::default()));
+        let captured = draft.clone();
+        session.on_save_draft(move |value| *captured.borrow_mut() = value);
+        type_text(&app, "Travel");
+        press(&app, Key::Tab);
+        type_text(&app, "0012345678901234");
+        press_with_control(&app, Key::Return);
+        assert!(draft.borrow().card_number == "0012 3456 7890 1234");
+        press_with_control(&app, "a");
+        press(&app, "0012-3456-7890-1234");
+        press_with_control(&app, Key::Return);
+        assert!(draft.borrow().card_number == "0012 3456 7890 1234");
+        press(&app, Key::Home);
+        for _ in 0..4 {
+            press(&app, Key::RightArrow);
+        }
+        press(&app, Key::Delete);
+        press_with_control(&app, Key::Return);
+        assert!(draft.borrow().card_number == "0012 4567 8901 234");
+        press(&app, "3");
+        press(&app, Key::Tab);
+        press(&app, Key::Tab);
+        type_text(&app, "Anna Lake");
+        press(&app, Key::Tab);
+        type_text(&app, "0531");
+        press_with_control(&app, Key::Return);
+        assert!(draft.borrow().card_number == "0012 3456 7890 1234");
+        assert_eq!(draft.borrow().card_expiry, "05/31");
+        press(&app, Key::LeftArrow);
+        press(&app, Key::LeftArrow);
+        press(&app, Key::Backspace);
+        press(&app, "9");
+        press_with_control(&app, Key::Return);
+        assert_eq!(draft.borrow().card_expiry, "09/31");
     }
 
     #[test]
@@ -4262,18 +4752,22 @@ mod tests {
 
     #[test]
     fn export_message_names_the_skipped_ssh_keys() {
-        assert_eq!(export_message(1, 0, 0), "Exported 1 item");
+        assert_eq!(export_message(1, 0, 0, 0), "Exported 1 item");
         assert_eq!(
-            export_message(3, 1, 0),
+            export_message(3, 1, 0, 0),
             "Exported 3 items, skipped 1 SSH key"
         );
         assert_eq!(
-            export_message(0, 2, 0),
+            export_message(0, 2, 0, 0),
             "Exported 0 items, skipped 2 SSH keys"
         );
         assert_eq!(
-            export_message(1, 0, 2),
+            export_message(1, 0, 2, 0),
             "Exported 1 item, skipped 2 bank cards"
+        );
+        assert_eq!(
+            export_message(0, 0, 0, 1),
+            "Exported 0 items, skipped 1 API key"
         );
     }
 

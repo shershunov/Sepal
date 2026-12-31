@@ -15,7 +15,7 @@ if (dir === undefined || out === undefined) {
 
 const names = [
     'archive', 'check', 'chevron-down', 'chevron-left', 'chevron-right', 'circle-alert', 'clock',
-    'copy', 'copy-check', 'ellipsis', 'external-link', 'eye', 'eye-off', 'file-plus', 'folder-open',
+    'code-xml', 'copy', 'copy-check', 'ellipsis', 'external-link', 'eye', 'eye-off', 'file-plus', 'folder-open',
     'history', 'info', 'key-round', 'keyboard', 'layers', 'link', 'lock', 'lock-open', 'minus',
     'pencil', 'plus', 'rotate-ccw', 'search', 'settings', 'shield-check', 'square', 'star',
     'sticky-note', 'tag', 'trash-2', 'triangle-alert', 'user', 'wand-sparkles', 'x',

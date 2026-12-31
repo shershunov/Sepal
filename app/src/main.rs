@@ -1,6 +1,7 @@
 //! Sepal: a password manager for Windows that keeps all items in one encrypted file.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod api_key;
 mod backdrop;
 mod card;
 mod clipboard;
