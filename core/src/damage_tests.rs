@@ -267,6 +267,35 @@ fn open_restores_bank_cards_with_and_without_a_code() {
     assert_eq!(opened.vault.items(), items.as_slice());
 }
 
+fn vault_with_api_keys() -> (Vec<u8>, Vec<Item>) {
+    let mut vault = Vault::create("Test", PASSWORD, KdfParams::TEST).unwrap();
+    for (service, value, expiry) in [
+        ("Build", " 000demo+A/B== ", "2028-02-29"),
+        ("Mail", "demo_mail_key", ""),
+    ] {
+        let mut item = Item::default();
+        item.kind = ItemKind::ApiKey;
+        item.title = format!("{service} bot");
+        item.api_key.service = service.into();
+        item.api_key.value = value.into();
+        item.api_key.expiry = expiry.into();
+        vault.add(item).unwrap();
+    }
+    (vault.to_file_bytes().unwrap(), vault.items().to_vec())
+}
+
+#[test]
+fn open_restores_api_keys_with_and_without_an_expiry_date() {
+    let (mut file, items) = vault_with_api_keys();
+    let start = header_len(&file);
+    let body = file.len() - 2 * start - header::FOOTER_LEN;
+    file.get_mut(start..start + body / 2).unwrap().fill(0);
+    let opened = Vault::open(&file, PASSWORD).unwrap();
+    assert!(opened.report.restored_shards > 0);
+    assert!(opened.report.is_fully_restored());
+    assert_eq!(opened.vault.items(), items.as_slice());
+}
+
 #[test]
 fn open_restores_a_small_vault_with_an_ssh_key() {
     let (mut file, items) = vault_with_ssh_keys(1);
@@ -586,6 +615,7 @@ fn stress_open_of_damaged_files() {
         .into_iter()
         .map(vault_with_items)
         .chain(std::iter::once_with(vault_with_bank_cards))
+        .chain(std::iter::once_with(vault_with_api_keys))
         .collect();
     let mut opened_rounds = 0_u64;
     for round in 0..rounds {

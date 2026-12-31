@@ -134,13 +134,16 @@ The reader keeps a field with an unknown tag in an item or in the vault data and
 | 9 | Favorite | 1 byte: 0 or 1 |
 | 10 | Created | Unix time in seconds, 8 bytes, signed |
 | 11 | Modified | Unix time in seconds, 8 bytes, signed |
-| 12 | Kind | 1 byte. The value 1 specifies an SSH key and 2 specifies a bank card. A login has no kind field. |
+| 12 | Kind | 1 byte. Use 1 for an SSH key, 2 for a bank card, and 3 for an API key. A login has no kind field. |
 | 13 | Private key | The bytes of a private key file |
 | 14 | Public key | UTF-8. One line in the OpenSSH format. |
 | 15 | Card number | UTF-8. The digits include all leading zeros. |
 | 16 | Name on the card | UTF-8 |
-| 17 | Expiry date | UTF-8. The format is `MM/YY`. |
+| 17 | Card expiry date | UTF-8. The format is `MM/YY`. |
 | 18 | CVV/CVC | UTF-8. The writer omits this field if the code is empty. |
+| 19 | Service name | UTF-8 |
+| 20 | API key | UTF-8. The writer keeps leading and trailing spaces. |
+| 21 | API key expiry date | UTF-8. The format is `YYYY-MM-DD`. The writer omits this field for a key without an expiry date. |
 
 The reader keeps a kind with an unknown value as a field with an unknown tag.
 
