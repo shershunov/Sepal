@@ -63,6 +63,16 @@ pub enum ItemKind {
     Login,
     SshKey,
     BankCard,
+    ApiKey,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
+pub struct ApiKey {
+    pub service: String,
+    pub value: String,
+    /// Sepal marks the key as expired after this local date (YYYY-MM-DD).
+    /// An empty string means no expiry date.
+    pub expiry: String,
 }
 
 #[derive(Clone, Default, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
@@ -101,6 +111,7 @@ pub struct Item {
     /// comment.
     pub public_key: String,
     pub card: BankCard,
+    pub api_key: ApiKey,
     unknown: Vec<UnknownField>,
 }
 
@@ -150,6 +161,9 @@ mod tag {
     pub(super) const CARD_HOLDER: u16 = 16;
     pub(super) const CARD_EXPIRY: u16 = 17;
     pub(super) const CARD_CVV: u16 = 18;
+    pub(super) const API_SERVICE: u16 = 19;
+    pub(super) const API_VALUE: u16 = 20;
+    pub(super) const API_EXPIRY: u16 = 21;
 
     pub(super) const FIELD_NAME: u16 = 1;
     pub(super) const FIELD_VALUE: u16 = 2;
@@ -157,6 +171,7 @@ mod tag {
 
     pub(super) const KIND_SSH_KEY: u8 = 1;
     pub(super) const KIND_BANK_CARD: u8 = 2;
+    pub(super) const KIND_API_KEY: u8 = 3;
 }
 
 /// The length of a field head in bytes. The head has the tag (2 bytes) and the length (4 bytes).
@@ -242,6 +257,9 @@ impl Item {
             &self.card.holder,
             &self.card.expiry,
             &self.card.cvv,
+            &self.api_key.service,
+            &self.api_key.value,
+            &self.api_key.expiry,
         ];
         let tags: usize = self.tags.iter().map(|value| text_size(value)).sum();
         let fields: usize = self
@@ -256,7 +274,7 @@ impl Item {
             .sum();
         let kind = match self.kind {
             ItemKind::Login => 0,
-            ItemKind::SshKey | ItemKind::BankCard => FIELD_HEAD + 1,
+            ItemKind::SshKey | ItemKind::BankCard | ItemKind::ApiKey => FIELD_HEAD + 1,
         };
         let private_key = if self.private_key.is_empty() {
             0
@@ -295,6 +313,7 @@ impl Item {
             ItemKind::Login => {}
             ItemKind::SshKey => fields.put(tag::KIND, &[tag::KIND_SSH_KEY])?,
             ItemKind::BankCard => fields.put(tag::KIND, &[tag::KIND_BANK_CARD])?,
+            ItemKind::ApiKey => fields.put(tag::KIND, &[tag::KIND_API_KEY])?,
         }
         if !self.private_key.is_empty() {
             fields.put(tag::PRIVATE_KEY, &self.private_key)?;
@@ -304,6 +323,9 @@ impl Item {
         fields.put_text(tag::CARD_HOLDER, &self.card.holder)?;
         fields.put_text(tag::CARD_EXPIRY, &self.card.expiry)?;
         fields.put_text(tag::CARD_CVV, &self.card.cvv)?;
+        fields.put_text(tag::API_SERVICE, &self.api_key.service)?;
+        fields.put_text(tag::API_VALUE, &self.api_key.value)?;
+        fields.put_text(tag::API_EXPIRY, &self.api_key.expiry)?;
         for field in &self.unknown {
             fields.put(field.tag, &field.value)?;
         }
@@ -333,6 +355,10 @@ impl Item {
             tag::MODIFIED => self.modified = time(tag, value)?,
             tag::KIND if value == [tag::KIND_SSH_KEY] => self.kind = ItemKind::SshKey,
             tag::KIND if value == [tag::KIND_BANK_CARD] => self.kind = ItemKind::BankCard,
+            tag::KIND if value == [tag::KIND_API_KEY] => self.kind = ItemKind::ApiKey,
+            tag::API_SERVICE => self.api_key.service = text(tag, value)?,
+            tag::API_VALUE => self.api_key.value = text(tag, value)?,
+            tag::API_EXPIRY => self.api_key.expiry = text(tag, value)?,
             tag::CARD_NUMBER => self.card.number = text(tag, value)?,
             tag::CARD_HOLDER => self.card.holder = text(tag, value)?,
             tag::CARD_EXPIRY => self.card.expiry = text(tag, value)?,
@@ -413,6 +439,7 @@ mod tests {
             private_key: Vec::new(),
             public_key: String::new(),
             card: BankCard::default(),
+            api_key: ApiKey::default(),
             unknown: Vec::new(),
         }
     }
@@ -463,6 +490,37 @@ mod tests {
             let data = item.encode().unwrap();
             assert_eq!(data.len(), data.capacity());
         }
+    }
+
+    #[test]
+    fn api_keys_keep_the_secret_and_optional_date_in_the_encrypted_item() {
+        let mut vault =
+            crate::Vault::create("Test", b"test password", crate::KdfParams::TEST).unwrap();
+        let mut item = Item::default();
+        item.kind = ItemKind::ApiKey;
+        item.title = "Build bot".into();
+        item.api_key = ApiKey {
+            service: "Build service".into(),
+            value: " 000demo_key+A/B== ".into(),
+            expiry: "2028-02-29".into(),
+        };
+        let data = item.encode().unwrap();
+        assert_eq!(data.len(), data.capacity());
+        assert_eq!(Item::decode(item.id, item.revision, &data).unwrap(), item);
+        let dated = vault.add(item.clone()).unwrap();
+        item.api_key.expiry.clear();
+        let undated = vault.add(item.clone()).unwrap();
+        let file = vault.to_file_bytes().unwrap();
+        let secret = item.api_key.value.as_bytes();
+        assert!(!file.windows(secret.len()).any(|part| part == secret));
+        let opened = crate::Vault::open(&file, b"test password").unwrap();
+        assert!(opened.report.is_clean());
+        let saved = opened.vault.item(dated).unwrap();
+        assert_eq!(saved.kind, ItemKind::ApiKey);
+        assert!(saved.password.is_empty());
+        assert_eq!(saved.api_key.expiry, "2028-02-29");
+        assert!(saved.api_key.value == item.api_key.value);
+        assert!(opened.vault.item(undated).unwrap().api_key == item.api_key);
     }
 
     #[test]
